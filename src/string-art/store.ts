@@ -82,6 +82,8 @@ const DEFAULT_GCODE: GcodeSettings = {
   plungeFeed: 300,
   spindle: 0,
   dwell: 0,
+  peck: 0,
+  liftPause: 0,
   laserPower: 1000,
   laserDwell: 0.1,
 };

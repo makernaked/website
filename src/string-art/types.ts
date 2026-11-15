@@ -165,6 +165,10 @@ export interface GcodeSettings {
   spindle: number;
   /** seconds */
   dwell: number;
+  /** mm drilled per peck, lifting out of the hole between pecks; 0 drills in one plunge */
+  peck: number;
+  /** seconds to wait each time the bit lifts out of a hole */
+  liftPause: number;
   laserPower: number;
   laserDwell: number;
 }

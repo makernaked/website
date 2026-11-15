@@ -94,7 +94,7 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
   const lines: string[] = [
     `; MakerNaked String Art: ${pts.length} nails`,
     `; Origin: ${g.origin === "center" ? "canvas centre" : g.origin}. Units: ${inch ? "inches" : "millimetres"}.`,
-    `; Mode: ${g.mode === "laser" ? "laser dot (GRBL M3 constant power + dwell)" : "plunge"}`,
+    `; Mode: ${g.mode === "laser" ? "laser dot (GRBL M3 constant power + dwell)" : g.peck > 0 ? `peck drilling, ${f(g.peck * k)} ${inch ? "in" : "mm"} per peck` : "plunge"}`,
     inch ? "G20" : "G21",
     "G90",
     "G17",
@@ -105,12 +105,23 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
       lines.push(`G0 X${f(x)} Y${f(y)}`, `M3 S${Math.round(g.laserPower)}`, `G4 P${g.laserDwell.toFixed(3)}`, "M5");
     }
   } else {
-    lines.push(`G0 Z${f(g.safeZ * k)}`);
+    const safe = `G0 Z${f(g.safeZ * k)}`;
+    // Depths of each peck below the surface (Z0), ending at full depth.
+    const depths: number[] = [];
+    if (g.peck > 0) for (let z = -g.peck; z > g.depth + 1e-6; z -= g.peck) depths.push(z);
+    depths.push(g.depth);
+    lines.push(safe);
     if (g.spindle > 0) lines.push(`M3 S${Math.round(g.spindle)}`, "G4 P2");
     for (const [x, y] of pts) {
-      lines.push(`G0 X${f(x)} Y${f(y)}`, `G1 Z${f(g.depth * k)} F${f(g.plungeFeed * k)}`);
-      if (g.dwell > 0) lines.push(`G4 P${g.dwell.toFixed(3)}`);
-      lines.push(`G0 Z${f(g.safeZ * k)}`);
+      lines.push(`G0 X${f(x)} Y${f(y)}`);
+      depths.forEach((z, i) => {
+        // Back down quickly to just above the last peck, then cut the next one.
+        if (i > 0) lines.push(`G0 Z${f(Math.min(depths[i - 1] + 0.5, g.safeZ) * k)}`);
+        lines.push(`G1 Z${f(z * k)} F${f(g.plungeFeed * k)}`);
+        if (i === depths.length - 1 && g.dwell > 0) lines.push(`G4 P${g.dwell.toFixed(3)}`);
+        lines.push(safe);
+        if (g.liftPause > 0) lines.push(`G4 P${g.liftPause.toFixed(3)}`);
+      });
     }
     if (g.spindle > 0) lines.push("M5");
   }

@@ -961,6 +961,18 @@ function ExportPanel() {
                 <NumberInput value={gcode.dwell} min={0} step={0.1} onCommit={(dwell) => setG({ dwell })} />
               </Field>
             </Row>
+            <Row>
+              <Field label={`Peck depth (${gu})`}>
+                <LengthInput value={gcode.peck} units={gcode.units} min={0} onCommit={(peck) => setG({ peck })} />
+              </Field>
+              <Field label="Pause after lift (s)">
+                <NumberInput value={gcode.liftPause} min={0} step={0.1} onCommit={(liftPause) => setG({ liftPause })} />
+              </Field>
+            </Row>
+            <p className="text-[11px] text-neutral-500">
+              Pecking drills this much at a time, lifting out of the hole to clear chips between pecks (0 = one plunge). The pause
+              comes after every lift, between pecks and between holes, to let chips clear and the bit cool.
+            </p>
             <Field label="Spindle RPM (0 = don't start it)">
               <NumberInput value={gcode.spindle} min={0} step={500} digits={0} onCommit={(spindle) => setG({ spindle })} />
             </Field>
