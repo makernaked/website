@@ -1,9 +1,9 @@
-import type { GcodeSettings, Pattern, Pt } from "./types";
+import { distToSegment, pointInPolygon, polygonArea, worldContours } from "./geometry";
+import type { GcodeSettings, Obj, Pattern, Pt } from "./types";
 import { MM_PER_IN } from "./units";
 
-/** Nail centres in output units, shifted to the chosen origin and ordered to keep travel short. */
-function cncPoints(p: Pattern, g: GcodeSettings): Pt[] {
-  if (!p.nails.length) return [];
+/** Maps a world point to output units, shifted to the chosen origin and by the job move. */
+export function cncTransform(p: Pattern, g: GcodeSettings): (x: number, y: number) => Pt {
   let minX = Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
@@ -15,8 +15,109 @@ function cncPoints(p: Pattern, g: GcodeSettings): Pt[] {
   const ox = g.origin === "center" ? 0 : minX;
   const oy = g.origin === "center" ? 0 : g.origin === "bottom-left" ? minY : maxY;
   const k = g.units === "in" ? 1 / MM_PER_IN : 1;
-  const pts = p.nails.map((n): Pt => [(n.x - ox) * k, (n.y - oy) * k]);
-  return nearestNeighbourOrder(pts);
+  return (x, y) => [(x - ox + g.moveX) * k, (y - oy + g.moveY) * k];
+}
+
+/** Nail centres in output units, ordered to keep travel short. */
+function cncPoints(p: Pattern, g: GcodeSettings): Pt[] {
+  if (!p.nails.length) return [];
+  const at = cncTransform(p, g);
+  return nearestNeighbourOrder(p.nails.map((n) => at(n.x, n.y)));
+}
+
+export interface AlignPoint {
+  /** Index into the pattern's nails */
+  nail: number;
+  /** A1, A2, ... in the order the alignment run visits them */
+  tag: string;
+  why: "far left" | "far top" | "far right" | "far bottom" | "picked";
+}
+
+/**
+ * Nails for the alignment run: the outermost on each side plus any picked (matched to
+ * the nearest nail within `within`), in order round the design from the left.
+ */
+export function alignPoints(p: Pattern, g: GcodeSettings, within: number): AlignPoint[] {
+  const nails = p.nails;
+  if (!nails.length) return [];
+  const why = new Map<number, AlignPoint["why"]>();
+  const outermost = (score: (x: number, y: number) => number, name: AlignPoint["why"]) => {
+    let best = 0;
+    nails.forEach((n, i) => {
+      if (score(n.x, n.y) > score(nails[best].x, nails[best].y)) best = i;
+    });
+    if (!why.has(best)) why.set(best, name);
+  };
+  outermost((x) => -x, "far left");
+  outermost((_, y) => y, "far top");
+  outermost((x) => x, "far right");
+  outermost((_, y) => -y, "far bottom");
+  for (const [x, y] of g.alignNails) {
+    let best = -1;
+    let bestD = within;
+    nails.forEach((n, i) => {
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    if (best >= 0 && !why.has(best)) why.set(best, "picked");
+  }
+  let cx = 0;
+  let cy = 0;
+  for (const i of why.keys()) {
+    cx += nails[i].x / why.size;
+    cy += nails[i].y / why.size;
+  }
+  // Clockwise from the left.
+  const turn = (i: number) => (3 * Math.PI - Math.atan2(nails[i].y - cy, nails[i].x - cx)) % (2 * Math.PI);
+  return [...why]
+    .sort((a, b) => turn(a[0]) - turn(b[0]))
+    .map(([nail, reason], k) => ({ nail, tag: `A${k + 1}`, why: reason }));
+}
+
+const SIDES = ["right", "top-right", "top", "top-left", "left", "bottom-left", "bottom", "bottom-right"];
+
+/**
+ * Measures from a world point to the nearest edge of the largest reference shape,
+ * taken to be the board. Null without a reference shape.
+ */
+export function boardEdge(objects: Obj[]): ((x: number, y: number) => { d: number; inside: boolean; side: string }) | null {
+  let board: Pt[] | null = null;
+  let area = 0;
+  for (const o of objects) {
+    if (o.type !== "ref") continue;
+    const pts = worldContours(o)[0].pts;
+    const a = Math.abs(polygonArea(pts));
+    if (a > area) {
+      area = a;
+      board = pts;
+    }
+  }
+  if (!board) return null;
+  const pts = board;
+  let cx = 0;
+  let cy = 0;
+  for (const [x, y] of pts) {
+    cx += x / pts.length;
+    cy += y / pts.length;
+  }
+  return (x, y) => {
+    let d = Infinity;
+    let k = 0;
+    pts.forEach((a, i) => {
+      const e = distToSegment([x, y], a, pts[(i + 1) % pts.length]);
+      if (e < d) {
+        d = e;
+        k = i;
+      }
+    });
+    const a = pts[k];
+    const b = pts[(k + 1) % pts.length];
+    const angle = Math.atan2((a[1] + b[1]) / 2 - cy, (a[0] + b[0]) / 2 - cx);
+    return { d, inside: pointInPolygon(x, y, pts), side: SIDES[Math.round(angle / (Math.PI / 4)) & 7] };
+  };
 }
 
 function nearestNeighbourOrder(pts: Pt[]): Pt[] {
@@ -86,19 +187,28 @@ function nearestNeighbourOrder(pts: Pt[]): Pt[] {
   return out;
 }
 
+/** Opening comments and modal codes shared by the job and alignment files. */
+function preamble(g: GcodeSettings, title: string, notes: string[]): string[] {
+  const inch = g.units === "in";
+  const k = inch ? 1 / MM_PER_IN : 1;
+  const f = (v: number) => v.toFixed(inch ? 4 : 3);
+  const lines = [
+    `; MakerNaked String Art: ${title}`,
+    `; Origin: ${g.origin === "center" ? "canvas centre" : g.origin}. Units: ${inch ? "inches" : "millimetres"}.`,
+  ];
+  if (g.moveX || g.moveY) lines.push(`; Job moved X${f(g.moveX * k)} Y${f(g.moveY * k)} from the design.`);
+  return [...lines, ...notes.map((n) => `; ${n}`), inch ? "G20" : "G21", "G90", "G17"];
+}
+
 export function buildGcode(p: Pattern, g: GcodeSettings): string {
   const pts = cncPoints(p, g);
   const inch = g.units === "in";
   const k = inch ? 1 / MM_PER_IN : 1;
   const f = (v: number) => v.toFixed(inch ? 4 : 3);
-  const lines: string[] = [
-    `; MakerNaked String Art: ${pts.length} nails`,
-    `; Origin: ${g.origin === "center" ? "canvas centre" : g.origin}. Units: ${inch ? "inches" : "millimetres"}.`,
-    `; Mode: ${g.mode === "laser" ? "laser dot (GRBL M3 constant power + dwell)" : g.peck > 0 ? `peck drilling, ${f(g.peck * k)} ${inch ? "in" : "mm"} per peck` : "plunge"}`,
-    inch ? "G20" : "G21",
-    "G90",
-    "G17",
-  ];
+  const lines = preamble(g, `${pts.length} nails`, [
+    `Mode: ${g.mode === "laser" ? "laser dot (GRBL M3 constant power + dwell)" : g.peck > 0 ? `peck drilling, ${f(g.peck * k)} ${inch ? "in" : "mm"} per peck` : "plunge"}`,
+    ...(g.mode === "plunge" && g.spindle <= 0 ? ["Pauses before the first hole for you to switch the router on."] : []),
+  ]);
   if (g.mode === "laser") {
     lines.push("M5");
     for (const [x, y] of pts) {
@@ -111,7 +221,9 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
     if (g.peck > 0) for (let z = -g.peck; z > g.depth + 1e-6; z -= g.peck) depths.push(z);
     depths.push(g.depth);
     lines.push(safe);
+    // A router switched by hand gets a pause (GRBL holds until cycle start) so it never plunges standing still.
     if (g.spindle > 0) lines.push(`M3 S${Math.round(g.spindle)}`, "G4 P2");
+    else lines.push("M0 (Switch the router on, then press Resume)");
     for (const [x, y] of pts) {
       lines.push(`G0 X${f(x)} Y${f(y)}`);
       depths.forEach((z, i) => {
@@ -124,6 +236,43 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
       });
     }
     if (g.spindle > 0) lines.push("M5");
+  }
+  lines.push("G0 X0 Y0", "M2", "");
+  return lines.join("\n");
+}
+
+/**
+ * Visits each alignment nail without cutting, stopping above it so its position
+ * can be checked against the board before running the job. Z0 is the top of the work.
+ */
+export function buildAlignGcode(p: Pattern, g: GcodeSettings, points: AlignPoint[]): string {
+  const at = cncTransform(p, g);
+  const inch = g.units === "in";
+  const k = inch ? 1 / MM_PER_IN : 1;
+  const f = (v: number) => v.toFixed(inch ? 4 : 3);
+  const laser = g.mode === "laser";
+  const pts = points.map((a) => at(p.nails[a.nail].x, p.nails[a.nail].y));
+  const wait = g.alignPause > 0 ? `G4 P${g.alignPause.toFixed(3)}` : "M0";
+  const lines = preamble(g, `alignment over ${points.length} nails`, [
+    laser ? "Nothing is fired: the laser stays off." : "Nothing is cut: the spindle stays off.",
+    ...(laser ? [] : [`Zero Z on top of the work. The bit stops ${f(g.alignHeight * k)} ${inch ? "in" : "mm"} above each nail.`]),
+    g.alignPause > 0 ? `Waits ${g.alignPause} s over each nail.` : "Pauses over each nail until you press Resume (cycle start).",
+    ...points.map((a, i) => `${a.tag}: nail ${p.nails[a.nail].label} (${a.why}) at X${f(pts[i][0])} Y${f(pts[i][1])}`),
+  ]);
+  if (laser) {
+    lines.push("M5");
+    for (const [x, y] of pts) lines.push(`G0 X${f(x)} Y${f(y)}`, wait);
+  } else {
+    // Travel at safe Z (or the alignment height if that's higher) and come down slowly over each nail.
+    const travel = Math.max(g.safeZ, g.alignHeight);
+    const lower = g.alignHeight < travel;
+    lines.push("M5", `G0 Z${f(travel * k)}`);
+    for (const [x, y] of pts) {
+      lines.push(`G0 X${f(x)} Y${f(y)}`);
+      if (lower) lines.push(`G1 Z${f(g.alignHeight * k)} F${f(g.plungeFeed * k)}`);
+      lines.push(wait);
+      if (lower) lines.push(`G0 Z${f(travel * k)}`);
+    }
   }
   lines.push("G0 X0 Y0", "M2", "");
   return lines.join("\n");

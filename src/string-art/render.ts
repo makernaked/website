@@ -1,3 +1,4 @@
+import { alignPoints } from "./cnc";
 import { artToWorld, objBounds, orientedCorners, worldContours } from "./geometry";
 import { cutChains, isFilled, worldChains, worldEdges, worldLeftOut, worldRegions, worldThinChains } from "./regions";
 import type { State } from "./store";
@@ -32,6 +33,7 @@ export const COLORS = {
   select: "#f59e0b",
   nail: "#fafafa",
   problem: "#ef4444",
+  align: "#6ee7b7",
   light: "#facc15",
   removed: "#f87171",
   guide: "rgba(212,212,216,0.35)",
@@ -379,6 +381,27 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: State, v: View, w: n
     ctx.beginPath();
     ctx.arc(sx, sy, markR + 3, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  // CNC alignment nails, while the Print & CNC tab is open or they're being picked.
+  if (s.pattern && (s.tab === "export" || s.pickMode === "alignNails")) {
+    const p = s.pattern;
+    const r = markR + 2;
+    ctx.lineWidth = 2;
+    ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    for (const m of alignPoints(p, s.gcode, s.settings.spacing * 0.45)) {
+      const [sx, sy] = worldToScreen(v, w, h, p.nails[m.nail].x, p.nails[m.nail].y);
+      ctx.strokeStyle = COLORS.align;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      const tw = ctx.measureText(m.tag).width;
+      ctx.fillStyle = "rgba(0,0,0,0.75)";
+      ctx.fillRect(sx + r + 2, sy - 8, tw + 6, 16);
+      ctx.fillStyle = COLORS.align;
+      ctx.fillText(m.tag, sx + r + 5, sy);
+    }
   }
 
   // Selection.

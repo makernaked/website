@@ -1,6 +1,6 @@
 "use client";
 
-import { buildDXF, buildGcode } from "./cnc";
+import { buildDXF, buildGcode, buildAlignGcode, alignPoints } from "./cnc";
 import { objBounds } from "./geometry";
 import { importDXF } from "./import-dxf";
 import { importSVG } from "./import-svg";
@@ -104,6 +104,13 @@ export function exportGcode() {
   const s = getState();
   if (!s.pattern?.nails.length) return notify("Calculate the nail pattern first.", "error");
   download("string-art-nails.nc", buildGcode(s.pattern, s.gcode));
+}
+
+export function exportAlignGcode() {
+  const s = getState();
+  if (!s.pattern?.nails.length) return notify("Calculate the nail pattern first.", "error");
+  const points = alignPoints(s.pattern, s.gcode, s.settings.spacing * 0.45);
+  download("string-art-alignment.nc", buildAlignGcode(s.pattern, s.gcode, points));
 }
 
 export function exportDXF() {

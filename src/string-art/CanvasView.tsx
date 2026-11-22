@@ -42,6 +42,7 @@ import {
   shadeRegion,
   toggleLine,
   toggleNail,
+  toggleAlignNail,
   toggleRegion,
   undo,
   useEditor,
@@ -99,7 +100,7 @@ export default function CanvasView() {
       if (s.pickMode !== "regions" && s.pickMode !== "shade") overlay.current.hoverRegion = null;
       if (s.pickMode !== "lines") overlay.current.hoverLine = null;
       if (s.pickMode !== "widths") overlay.current.hoverPiece = null;
-      if (s.pickMode !== "nails") overlay.current.hoverNail = null;
+      if (s.pickMode !== "nails" && s.pickMode !== "alignNails") overlay.current.hoverNail = null;
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawScene(ctx, s, getView(), w, h, overlay.current);
@@ -243,13 +244,13 @@ export default function CanvasView() {
     };
 
     /** A removed-nail marker (to put back) or a nail from the last calculation (to remove). */
-    const nailHit = (sx: number, sy: number) => {
+    const nailHit = (sx: number, sy: number, removed = true) => {
       const s = getState();
       const [x, y] = toWorld(sx, sy);
       const zoom = getView().zoom;
       const within = Math.max(8, (s.settings.nailDiameter / 2) * zoom + 4) / zoom;
       for (const o of s.objects) {
-        if (o.type !== "art") continue;
+        if (o.type !== "art" || !removed) continue;
         for (const [lx, ly] of o.removedNails ?? []) {
           const [wx, wy] = artToWorld(o, lx, ly);
           if (Math.hypot(wx - x, wy - y) < within) return { id: o.id, x: wx, y: wy };
@@ -280,7 +281,8 @@ export default function CanvasView() {
       else if (getState().pickMode === "regions" || getState().pickMode === "shade")
         canvas.style.cursor = overlay.current.hoverRegion ? "pointer" : "default";
       else if (getState().pickMode === "lines") canvas.style.cursor = overlay.current.hoverLine ? "pointer" : "default";
-      else if (getState().pickMode === "nails") canvas.style.cursor = overlay.current.hoverNail ? "pointer" : "default";
+      else if (getState().pickMode === "nails" || getState().pickMode === "alignNails")
+        canvas.style.cursor = overlay.current.hoverNail ? "pointer" : "default";
       else if (getState().pickMode === "widths") canvas.style.cursor = overlay.current.hoverPiece ? "pointer" : "default";
       else {
         const hi = hitHandle(sx, sy);
@@ -317,6 +319,11 @@ export default function CanvasView() {
       if (mode === "nails") {
         const hit = nailHit(sx, sy);
         if (hit) toggleNail(hit.id, hit.x, hit.y);
+        return;
+      }
+      if (mode === "alignNails") {
+        const hit = nailHit(sx, sy, false);
+        if (hit) toggleAlignNail(hit.x, hit.y);
         return;
       }
       if (mode === "widths") {
@@ -373,6 +380,7 @@ export default function CanvasView() {
         if (mode === "regions" || mode === "shade") overlay.current.hoverRegion = regionHit(sx, sy);
         if (mode === "lines") overlay.current.hoverLine = lineHit(sx, sy);
         if (mode === "nails") overlay.current.hoverNail = nailHit(sx, sy);
+        if (mode === "alignNails") overlay.current.hoverNail = nailHit(sx, sy, false);
         if (mode === "widths") overlay.current.hoverPiece = pieceHit(sx, sy, e.shiftKey);
         setCursor(sx, sy);
         requestDraw();
@@ -604,7 +612,9 @@ export default function CanvasView() {
               ? "Click a line to remove it (no nails, regions join) or put it back"
               : pickMode === "widths"
                 ? "Click a piece of line to give it the width (again to undo) · Shift-click for the whole line"
-                : "Click a nail to remove it, or a crossed-out one to put it back"}
+                : pickMode === "alignNails"
+                  ? "Click nails to add them to the CNC alignment run (again to take one off)"
+                  : "Click a nail to remove it, or a crossed-out one to put it back"}
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}

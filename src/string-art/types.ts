@@ -169,6 +169,15 @@ export interface GcodeSettings {
   peck: number;
   /** seconds to wait each time the bit lifts out of a hole */
   liftPause: number;
+  /** How high above the work the alignment run stops over each nail */
+  alignHeight: number;
+  /** Seconds the alignment run waits over each nail; 0 waits for Resume */
+  alignPause: number;
+  /** Nails picked for the alignment run (world mm), besides the outermost on each side */
+  alignNails: Pt[];
+  /** Shifts the whole job to correct the setup after an alignment run (mm; +X right, +Y up) */
+  moveX: number;
+  moveY: number;
   laserPower: number;
   laserDwell: number;
 }

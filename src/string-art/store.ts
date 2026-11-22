@@ -37,11 +37,13 @@ export interface State {
   /** Transient UI message, e.g. import warnings. */
   notice: { text: string; kind: "info" | "error" } | null;
   /** Clicking the canvas toggles region fills or shading, lines, nails or line widths, instead of selecting. */
-  pickMode: "regions" | "shade" | "lines" | "nails" | "widths" | null;
+  pickMode: "regions" | "shade" | "lines" | "nails" | "widths" | "alignNails" | null;
   /** Width given to pieces of line clicked in "widths" mode (mm). */
   paintWidth: number;
   /** Shading given to regions clicked in "shade" mode. */
   paintShade: number;
+  /** Sidebar tab; the canvas shows the CNC alignment nails while "export" is open. */
+  tab: "design" | "nails" | "export";
 }
 
 const STORAGE_KEY = "makernaked.string-art.v1";
@@ -84,6 +86,11 @@ const DEFAULT_GCODE: GcodeSettings = {
   dwell: 0,
   peck: 0,
   liftPause: 0,
+  alignHeight: 20,
+  alignPause: 10,
+  alignNails: [],
+  moveX: 0,
+  moveY: 0,
   laserPower: 1000,
   laserDwell: 0.1,
 };
@@ -114,6 +121,7 @@ function initialState(): State {
     pickMode: null,
     paintWidth: 0.25 * MM_PER_IN,
     paintShade: 2,
+    tab: "design",
   };
 }
 
@@ -223,7 +231,15 @@ export function loadProject(text: string) {
 }
 
 export function newProject() {
-  setState((s) => ({ ...initialState(), units: s.units, settings: s.settings, print: s.print, gcode: s.gcode, display: s.display }));
+  setState((s) => ({
+    ...initialState(),
+    units: s.units,
+    settings: s.settings,
+    print: s.print,
+    gcode: { ...s.gcode, alignNails: [], moveX: 0, moveY: 0 },
+    display: s.display,
+    tab: s.tab,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -660,6 +676,15 @@ export function toggleNail(artId: string, x: number, y: number) {
   const removedNails = i >= 0 ? list.filter((_, k) => k !== i) : [...list, worldToArt(a, x, y)];
   updateObject(artId, { removedNails: removedNails.length ? removedNails : undefined } as Partial<Artwork>);
   autoRecalculate();
+}
+
+/** Adds the nail at a world point to the CNC alignment run, or takes it off again. */
+export function toggleAlignNail(x: number, y: number) {
+  const within = state.settings.spacing * 0.45;
+  const list = state.gcode.alignNails;
+  const i = list.findIndex(([px, py]) => Math.hypot(px - x, py - y) < within);
+  const alignNails: Pt[] = i >= 0 ? list.filter((_, k) => k !== i) : [...list, [x, y]];
+  setState((s) => ({ gcode: { ...s.gcode, alignNails } }));
 }
 
 export function restoreNails() {

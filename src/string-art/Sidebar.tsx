@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { edgeToEdge, normalizeDegrees, regularRadius, regularSize } from "./geometry";
-import { exportDXF, exportGcode, exportPDF } from "./io";
+import { boardEdge, cncTransform, alignPoints } from "./cnc";
+import { exportDXF, exportGcode, exportPDF, exportAlignGcode } from "./io";
 import { patternKey, patternStats } from "./pattern";
 import { artGap, artLineWidth, layerIncluded, openLineCount } from "./outline";
 import { arrangement, isFilled } from "./regions";
@@ -34,13 +35,11 @@ import {
 import { coverBar, PAPERS, planTiles, printBounds } from "./tiles";
 import type { Artwork, Bounds, GcodeSettings, Obj, PaperId, PatternSettings, PrintSettings, Pt, RefShape, Units } from "./types";
 import { AlignIcon, Btn, Check, Field, LengthInput, NumberInput, Row, Section, Segmented, Select } from "./ui";
-import { formatLength, formatLongLength, MM_PER_IN, unitLabel } from "./units";
+import { formatLength, formatLengthWithUnit, formatLongLength, MM_PER_IN, unitLabel } from "./units";
 import { fit } from "./view";
 
-type Tab = "design" | "nails" | "export";
-
 export default function Sidebar() {
-  const [tab, setTab] = useState<Tab>("design");
+  const tab = useEditor((s) => s.tab);
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l border-neutral-800 bg-neutral-950">
       <nav className="flex border-b border-neutral-800">
@@ -55,7 +54,7 @@ export default function Sidebar() {
             key={id}
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setTab(id)}
+            onClick={() => setState({ tab: id })}
             className={`flex-1 py-2.5 text-sm ${tab === id ? "border-b-2 border-amber-500 text-neutral-100" : "border-b-2 border-transparent text-neutral-500 hover:text-neutral-300"}`}
           >
             {label}
@@ -828,6 +827,8 @@ function ExportPanel() {
   const gcode = useEditor((s) => s.gcode);
   const pattern = useEditor((s) => s.pattern);
   const objects = useEditor((s) => s.objects);
+  const spacing = useEditor((s) => s.settings.spacing);
+  const pickMode = useEditor((s) => s.pickMode);
   const plan = useMemo(() => {
     const content = printBounds(getState());
     return content ? planTiles(content, print) : null;
@@ -838,6 +839,10 @@ function ExportPanel() {
   const setPrint = (patch: Partial<PrintSettings>) => setState((s) => ({ print: { ...s.print, ...patch } }));
   const setG = (patch: Partial<GcodeSettings>) => setState((s) => ({ gcode: { ...s.gcode, ...patch } }));
   const noPattern = !pattern?.nails.length;
+  const points = useMemo(() => (pattern ? alignPoints(pattern, gcode, spacing * 0.45) : []), [pattern, gcode, spacing]);
+  const edge = useMemo(() => boardEdge(objects), [objects]);
+  const at = pattern ? cncTransform(pattern, gcode) : null;
+  const gk = gcode.units === "in" ? MM_PER_IN : 1;
 
   return (
     <>
@@ -943,6 +948,17 @@ function ExportPanel() {
             onChange={(units) => setG({ units })}
           />
         </Field>
+        <Row>
+          <Field label={`Move job X (${gu})`}>
+            <LengthInput value={gcode.moveX} units={gcode.units} onCommit={(moveX) => setG({ moveX })} />
+          </Field>
+          <Field label={`Move job Y (${gu})`}>
+            <LengthInput value={gcode.moveY} units={gcode.units} onCommit={(moveY) => setG({ moveY })} />
+          </Field>
+        </Row>
+        <p className="text-[11px] text-neutral-500">
+          Shifts every hole, e.g. after an alignment run: + moves right and up the screen (toward the back of the machine).
+        </p>
         {gcode.mode === "plunge" ? (
           <>
             <Row>
@@ -973,9 +989,14 @@ function ExportPanel() {
               Pecking drills this much at a time, lifting out of the hole to clear chips between pecks (0 = one plunge). The pause
               comes after every lift, between pecks and between holes, to let chips clear and the bit cool.
             </p>
-            <Field label="Spindle RPM (0 = don't start it)">
+            <Field label="Spindle RPM (0 = switched by hand)">
               <NumberInput value={gcode.spindle} min={0} step={500} digits={0} onCommit={(spindle) => setG({ spindle })} />
             </Field>
+            <p className="text-[11px] text-neutral-500">
+              {gcode.spindle > 0
+                ? "The file starts the spindle itself (M3) and waits 2 s for it to spin up."
+                : "The file pauses before the first hole (M0) for you to switch the router on, then press Resume."}
+            </p>
           </>
         ) : (
           <Row>
@@ -998,6 +1019,69 @@ function ExportPanel() {
             DXF of nails
           </Btn>
         </div>
+      </Section>
+
+      <Section title="CNC alignment">
+        <p className="text-[11px] text-neutral-500">
+          Moves over a few nails without cutting, to check the setup before the job: the outermost on each side plus any you
+          pick. Zero Z on top of the work; the bit stops above each nail so you can measure it from the board edge.
+        </p>
+        <Row>
+          {gcode.mode === "plunge" && (
+            <Field label={`Height above work (${gu})`}>
+              <LengthInput value={gcode.alignHeight} units={gcode.units} min={0} onCommit={(alignHeight) => setG({ alignHeight })} />
+            </Field>
+          )}
+          <Field label="Pause at each nail (s)">
+            <NumberInput value={gcode.alignPause} min={0} step={1} onCommit={(alignPause) => setG({ alignPause })} />
+          </Field>
+        </Row>
+        <p className="text-[11px] text-neutral-500">0 pauses until you press Resume (cycle start) in your sender.</p>
+        <div className="grid grid-cols-2 gap-2">
+          <Btn
+            variant={pickMode === "alignNails" ? "primary" : "default"}
+            onClick={() => setState({ pickMode: pickMode === "alignNails" ? null : "alignNails" })}
+            disabled={noPattern}
+          >
+            {pickMode === "alignNails" ? "Done" : "Pick nails"}
+          </Btn>
+          <Btn onClick={() => setG({ alignNails: [] })} disabled={!gcode.alignNails.length}>
+            Clear picks
+          </Btn>
+        </div>
+        {pattern && at && points.length > 0 && (
+          <ul className="space-y-1">
+            {points.map((a) => {
+              const n = pattern.nails[a.nail];
+              const [x, y] = at(n.x, n.y);
+              const e = edge?.(n.x, n.y);
+              return (
+                <li key={a.nail} className="rounded bg-neutral-900 px-2 py-1 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-emerald-300">
+                      {a.tag} <span className="font-normal text-neutral-300">nail {n.label}</span>
+                    </span>
+                    <span className="text-neutral-500">{a.why}</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-neutral-400">
+                    X {formatLength(x * gk, gcode.units)} Y {formatLength(y * gk, gcode.units)} {gu}
+                  </div>
+                  {e && (
+                    <div className="text-[11px] text-neutral-400">
+                      {formatLengthWithUnit(e.d, units)} {e.inside ? "from" : "outside"} the {e.side} edge
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {!noPattern && !edge && (
+          <p className="text-[11px] text-neutral-500">Add the board as a reference shape to see how far each nail is from its edge.</p>
+        )}
+        <Btn className="w-full" onClick={exportAlignGcode} disabled={noPattern}>
+          Alignment (.nc)
+        </Btn>
       </Section>
     </>
   );
