@@ -187,6 +187,15 @@ function nearestNeighbourOrder(pts: Pt[]): Pt[] {
   return out;
 }
 
+/**
+ * Z near the top of its travel in machine coordinates, as Carbide Create posts it. A job can start
+ * wherever the machine was left (over a BitSetter after measuring the tool), so it lifts here and
+ * moves over the work before coming down.
+ */
+function topZ(g: GcodeSettings): string {
+  return g.units === "in" ? `G53 G0 Z${(-5 / MM_PER_IN).toFixed(4)}` : "G53 G0 Z-5.000";
+}
+
 /** Opening comments and modal codes shared by the job and alignment files. */
 function preamble(g: GcodeSettings, title: string, notes: string[]): string[] {
   const inch = g.units === "in";
@@ -197,6 +206,7 @@ function preamble(g: GcodeSettings, title: string, notes: string[]): string[] {
     `; Origin: ${g.origin === "center" ? "canvas centre" : g.origin}. Units: ${inch ? "inches" : "millimetres"}.`,
   ];
   if (g.moveX || g.moveY) lines.push(`; Job moved X${f(g.moveX * k)} Y${f(g.moveY * k)} from the design.`);
+  if (g.mode === "plunge" && g.liftFirst) lines.push(`; Lifts Z to near the top (${topZ(g)}) at the start and end; home the machine first.`);
   return [...lines, ...notes.map((n) => `; ${n}`), inch ? "G20" : "G21", "G90", "G17"];
 }
 
@@ -220,12 +230,13 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
     const depths: number[] = [];
     if (g.peck > 0) for (let z = -g.peck; z > g.depth + 1e-6; z -= g.peck) depths.push(z);
     depths.push(g.depth);
-    lines.push(safe);
+    lines.push(g.liftFirst ? topZ(g) : safe);
     // A router switched by hand gets a pause (GRBL holds until cycle start) so it never plunges standing still.
-    if (g.spindle > 0) lines.push(`M3 S${Math.round(g.spindle)}`, "G4 P2");
-    else lines.push("M0 (Switch the router on, then press Resume)");
-    for (const [x, y] of pts) {
+    // Carbide Motion only pauses after running the line that follows M0, so that line is the spin-up wait.
+    lines.push(g.spindle > 0 ? `M3 S${Math.round(g.spindle)}` : "M0 (Switch the router on, then press Resume)", "G4 P2");
+    pts.forEach(([x, y], n) => {
       lines.push(`G0 X${f(x)} Y${f(y)}`);
+      if (n === 0 && g.liftFirst) lines.push(safe);
       depths.forEach((z, i) => {
         // Back down quickly to just above the last peck, then cut the next one.
         if (i > 0) lines.push(`G0 Z${f(Math.min(depths[i - 1] + 0.5, g.safeZ) * k)}`);
@@ -234,8 +245,9 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
         lines.push(safe);
         if (g.liftPause > 0) lines.push(`G4 P${g.liftPause.toFixed(3)}`);
       });
-    }
+    });
     if (g.spindle > 0) lines.push("M5");
+    if (g.liftFirst) lines.push(topZ(g));
   }
   lines.push("G0 X0 Y0", "M2", "");
   return lines.join("\n");
@@ -252,7 +264,8 @@ export function buildAlignGcode(p: Pattern, g: GcodeSettings, points: AlignPoint
   const f = (v: number) => v.toFixed(inch ? 4 : 3);
   const laser = g.mode === "laser";
   const pts = points.map((a) => at(p.nails[a.nail].x, p.nails[a.nail].y));
-  const wait = g.alignPause > 0 ? `G4 P${g.alignPause.toFixed(3)}` : "M0";
+  // A short wait after M0 for Carbide Motion to run before it pauses, so the bit stays put.
+  const wait = g.alignPause > 0 ? [`G4 P${g.alignPause.toFixed(3)}`] : ["M0", "G4 P0.5"];
   const lines = preamble(g, `alignment over ${points.length} nails`, [
     laser ? "Nothing is fired: the laser stays off." : "Nothing is cut: the spindle stays off.",
     ...(laser ? [] : [`Zero Z on top of the work. The bit stops ${f(g.alignHeight * k)} ${inch ? "in" : "mm"} above each nail.`]),
@@ -261,18 +274,20 @@ export function buildAlignGcode(p: Pattern, g: GcodeSettings, points: AlignPoint
   ]);
   if (laser) {
     lines.push("M5");
-    for (const [x, y] of pts) lines.push(`G0 X${f(x)} Y${f(y)}`, wait);
+    for (const [x, y] of pts) lines.push(`G0 X${f(x)} Y${f(y)}`, ...wait);
   } else {
     // Travel at safe Z (or the alignment height if that's higher) and come down slowly over each nail.
     const travel = Math.max(g.safeZ, g.alignHeight);
     const lower = g.alignHeight < travel;
-    lines.push("M5", `G0 Z${f(travel * k)}`);
-    for (const [x, y] of pts) {
+    lines.push("M5", g.liftFirst ? topZ(g) : `G0 Z${f(travel * k)}`);
+    pts.forEach(([x, y], n) => {
       lines.push(`G0 X${f(x)} Y${f(y)}`);
+      if (n === 0 && g.liftFirst) lines.push(`G0 Z${f(travel * k)}`);
       if (lower) lines.push(`G1 Z${f(g.alignHeight * k)} F${f(g.plungeFeed * k)}`);
-      lines.push(wait);
+      lines.push(...wait);
       if (lower) lines.push(`G0 Z${f(travel * k)}`);
-    }
+    });
+    if (g.liftFirst) lines.push(topZ(g));
   }
   lines.push("G0 X0 Y0", "M2", "");
   return lines.join("\n");

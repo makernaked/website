@@ -80,6 +80,7 @@ const DEFAULT_GCODE: GcodeSettings = {
   units: "mm",
   origin: "center",
   safeZ: 5,
+  liftFirst: true,
   depth: -2,
   plungeFeed: 300,
   spindle: 0,

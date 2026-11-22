@@ -969,6 +969,16 @@ function ExportPanel() {
                 <LengthInput value={gcode.depth} units={gcode.units} onCommit={(depth) => setG({ depth })} />
               </Field>
             </Row>
+            <Check
+              label="Lift Z to the top first and last (G53)"
+              checked={gcode.liftFirst}
+              onChange={(liftFirst) => setG({ liftFirst })}
+            />
+            <p className="text-[11px] text-neutral-500">
+              {gcode.liftFirst
+                ? "Clears a BitSetter or clamps: the file lifts Z to the top, moves over the work, then comes down to safe Z. Needs a homed machine."
+                : "The first move drops to safe Z wherever the bit is, so start with it over the work, not over a BitSetter or clamp."}
+            </p>
             <Row>
               <Field label={`Plunge feed (${gu}/min)`}>
                 <LengthInput value={gcode.plungeFeed} units={gcode.units} min={0.1} onCommit={(plungeFeed) => setG({ plungeFeed })} />
@@ -994,8 +1004,8 @@ function ExportPanel() {
             </Field>
             <p className="text-[11px] text-neutral-500">
               {gcode.spindle > 0
-                ? "The file starts the spindle itself (M3) and waits 2 s for it to spin up."
-                : "The file pauses before the first hole (M0) for you to switch the router on, then press Resume."}
+                ? "The file starts the spindle (M3) and waits 2 s. Carbide Motion without a BitRunner asks you to switch the router on here."
+                : "The file pauses before the first hole (M0) for you to switch the router on. Not every sender stops for M0, so check yours."}
             </p>
           </>
         ) : (

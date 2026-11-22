@@ -159,6 +159,8 @@ export interface GcodeSettings {
   units: Units;
   origin: "center" | "bottom-left" | "top-left";
   safeZ: number;
+  /** Lift Z to the top of its travel (G53, needs homing) at the start and end, clear of a tool setter or clamps */
+  liftFirst: boolean;
   depth: number;
   /** mm per minute */
   plungeFeed: number;
