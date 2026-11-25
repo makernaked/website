@@ -187,6 +187,38 @@ function nearestNeighbourOrder(pts: Pt[]): Pt[] {
   return out;
 }
 
+/** Lowest safe Z and highest plunge depth the exports accept (mm), so travel never drags across the work. */
+export const MIN_SAFE_Z = 1;
+export const MAX_DEPTH = -0.1;
+
+/** Why the job (or alignment) file can't be made with these settings, or null if it can. */
+export function gcodeProblem(g: GcodeSettings, alignment = false): string | null {
+  if (g.mode !== "plunge") return null;
+  if (!(g.safeZ >= MIN_SAFE_Z)) return `Safe Z must be at least ${MIN_SAFE_Z} mm above the work.`;
+  if (alignment && !(g.alignHeight >= MIN_SAFE_Z)) return `Height above work must be at least ${MIN_SAFE_Z} mm.`;
+  if (!alignment && !(g.depth <= MAX_DEPTH)) return "Plunge depth must be below the surface (a negative Z).";
+  if (!alignment && g.bit === "drill" && !(g.drillDiameter > 0)) return "Enter the drill's diameter.";
+  if (!alignment && g.bit === "drill" && !(g.pointAngle >= 60 && g.pointAngle <= 170)) return "Point angle must be between 60° and 170°.";
+  return null;
+}
+
+/** How far a drill's point reaches below its full-width hole (mm); 0 for an end mill or V-bit. */
+export function pointLength(g: GcodeSettings): number {
+  return g.bit === "drill" ? g.drillDiameter / 2 / Math.tan((g.pointAngle * Math.PI) / 360) : 0;
+}
+
+/**
+ * Z of each peck below the surface (Z0), ending at the bottom of the hole. Z0 is set with the bit's
+ * tip, so a drill goes deeper by its point to make the full-width hole the plunge depth.
+ */
+export function peckDepths(g: GcodeSettings): number[] {
+  const bottom = g.depth - pointLength(g);
+  const depths: number[] = [];
+  if (g.peck > 0) for (let z = -g.peck; z > bottom + 1e-6; z -= g.peck) depths.push(z);
+  depths.push(bottom);
+  return depths;
+}
+
 /**
  * Z near the top of its travel in machine coordinates, as Carbide Create posts it. A job can start
  * wherever the machine was left (over a BitSetter after measuring the tool), so it lifts here and
@@ -215,9 +247,14 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
   const inch = g.units === "in";
   const k = inch ? 1 / MM_PER_IN : 1;
   const f = (v: number) => v.toFixed(inch ? 4 : 3);
+  const depths = peckDepths(g);
+  const bottom = depths[depths.length - 1];
   const lines = preamble(g, `${pts.length} nails`, [
     `Mode: ${g.mode === "laser" ? "laser dot (GRBL M3 constant power + dwell)" : g.peck > 0 ? `peck drilling, ${f(g.peck * k)} ${inch ? "in" : "mm"} per peck` : "plunge"}`,
     ...(g.mode === "plunge" && g.spindle <= 0 ? ["Pauses before the first hole for you to switch the router on."] : []),
+    ...(g.mode === "plunge" && g.bit === "drill"
+      ? [`${f(g.drillDiameter * k)} ${inch ? "in" : "mm"} drill, ${g.pointAngle}° point: the tip goes to Z${f(bottom * k)} so the full-width hole reaches Z${f(g.depth * k)}.`]
+      : []),
   ]);
   if (g.mode === "laser") {
     lines.push("M5");
@@ -226,10 +263,6 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
     }
   } else {
     const safe = `G0 Z${f(g.safeZ * k)}`;
-    // Depths of each peck below the surface (Z0), ending at full depth.
-    const depths: number[] = [];
-    if (g.peck > 0) for (let z = -g.peck; z > g.depth + 1e-6; z -= g.peck) depths.push(z);
-    depths.push(g.depth);
     lines.push(g.liftFirst ? topZ(g) : safe);
     // A router switched by hand gets a pause (GRBL holds until cycle start) so it never plunges standing still.
     // Carbide Motion only pauses after running the line that follows M0, so that line is the spin-up wait.

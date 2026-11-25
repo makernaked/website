@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { edgeToEdge, normalizeDegrees, regularRadius, regularSize } from "./geometry";
-import { boardEdge, cncTransform, alignPoints } from "./cnc";
+import { alignPoints, boardEdge, cncTransform, MAX_DEPTH, MIN_SAFE_Z, peckDepths, pointLength } from "./cnc";
 import { exportDXF, exportGcode, exportPDF, exportAlignGcode } from "./io";
 import { patternKey, patternStats } from "./pattern";
 import { artGap, artLineWidth, layerIncluded, openLineCount } from "./outline";
@@ -843,6 +843,7 @@ function ExportPanel() {
   const edge = useMemo(() => boardEdge(objects), [objects]);
   const at = pattern ? cncTransform(pattern, gcode) : null;
   const gk = gcode.units === "in" ? MM_PER_IN : 1;
+  const pecks = peckDepths(gcode);
 
   return (
     <>
@@ -961,12 +962,45 @@ function ExportPanel() {
         </p>
         {gcode.mode === "plunge" ? (
           <>
+            <Field label="Bit">
+              <Select
+                value={gcode.bit}
+                options={[
+                  { value: "endmill", label: "End mill / V-bit (depth to the tip)" },
+                  { value: "drill", label: "Twist drill (pointed)" },
+                ]}
+                onChange={(bit) => setG({ bit })}
+              />
+            </Field>
+            {gcode.bit === "drill" && (
+              <>
+                <Row>
+                  <Field label={`Drill diameter (${gu})`}>
+                    <LengthInput
+                      value={gcode.drillDiameter}
+                      units={gcode.units}
+                      min={0.1}
+                      onCommit={(drillDiameter) => setG({ drillDiameter })}
+                    />
+                  </Field>
+                  <Field label="Point angle (°)">
+                    <NumberInput value={gcode.pointAngle} min={60} max={170} step={1} digits={0} onCommit={(pointAngle) => setG({ pointAngle })} />
+                  </Field>
+                </Row>
+                <p className="text-[11px] text-neutral-500">
+                  Plunge depth is where the full-width hole ends. The point reaches{" "}
+                  {formatLengthWithUnit(pointLength(gcode), gcode.units, gcode.units === "in" ? 4 : 2)} deeper, to Z{" "}
+                  {formatLength(gcode.depth - pointLength(gcode), gcode.units, gcode.units === "in" ? 4 : 2)}, so check that still
+                  leaves wood under the hole. Most drills are 118°, split-point drills 135°, PCB drills 130°.
+                </p>
+              </>
+            )}
             <Row>
               <Field label={`Safe Z (${gu})`}>
-                <LengthInput value={gcode.safeZ} units={gcode.units} onCommit={(safeZ) => setG({ safeZ })} />
+                <LengthInput value={gcode.safeZ} units={gcode.units} min={MIN_SAFE_Z} onCommit={(safeZ) => setG({ safeZ })} />
               </Field>
               <Field label={`Plunge depth Z (${gu})`}>
-                <LengthInput value={gcode.depth} units={gcode.units} onCommit={(depth) => setG({ depth })} />
+                <LengthInput value={gcode.depth} units={gcode.units} max={MAX_DEPTH} onCommit={(depth) => setG({ depth })} />
               </Field>
             </Row>
             <Check
@@ -998,6 +1032,8 @@ function ExportPanel() {
             <p className="text-[11px] text-neutral-500">
               Pecking drills this much at a time, lifting out of the hole to clear chips between pecks (0 = one plunge). The pause
               comes after every lift, between pecks and between holes, to let chips clear and the bit cool.
+              {pecks.length > 1 &&
+                ` Each hole takes ${pecks.length} pecks, the last ${formatLength(pecks[pecks.length - 2] - pecks[pecks.length - 1], gcode.units, gcode.units === "in" ? 4 : 2)} ${gu} deep.`}
             </p>
             <Field label="Spindle RPM (0 = switched by hand)">
               <NumberInput value={gcode.spindle} min={0} step={500} digits={0} onCommit={(spindle) => setG({ spindle })} />
@@ -1039,7 +1075,7 @@ function ExportPanel() {
         <Row>
           {gcode.mode === "plunge" && (
             <Field label={`Height above work (${gu})`}>
-              <LengthInput value={gcode.alignHeight} units={gcode.units} min={0} onCommit={(alignHeight) => setG({ alignHeight })} />
+              <LengthInput value={gcode.alignHeight} units={gcode.units} min={MIN_SAFE_Z} onCommit={(alignHeight) => setG({ alignHeight })} />
             </Field>
           )}
           <Field label="Pause at each nail (s)">

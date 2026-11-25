@@ -161,7 +161,13 @@ export interface GcodeSettings {
   safeZ: number;
   /** Lift Z to the top of its travel (G53, needs homing) at the start and end, clear of a tool setter or clamps */
   liftFirst: boolean;
+  /** Bottom of the hole: the tip of an end mill or V-bit, or where a drill's full width ends */
   depth: number;
+  /** A twist drill's point goes below the full-width hole, so the plunge goes deeper by its length */
+  bit: "endmill" | "drill";
+  drillDiameter: number;
+  /** Included angle of the drill's point, in degrees */
+  pointAngle: number;
   /** mm per minute */
   plungeFeed: number;
   spindle: number;

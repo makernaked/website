@@ -264,13 +264,22 @@ export function buildPDF(s: State): Blob {
         doc.setTextColor(cut ? 0 : 150);
         doc.text(cut ? "CUT" : "ALIGN", PX(m + 4), Y(y) - fix);
       });
+      // Registration marks: a diamond with two quarters filled, so they can't be taken for a nail's circle and crosshair.
       style([0, 0, 0], 0.2);
+      doc.setFillColor(0, 0, 0);
       for (const [x, y] of marks) {
-        if (x < rect.minX - 4 || x > rect.maxX + 4 || y < rect.minY - 4 || y > rect.maxY + 4) continue;
-        seg(x - 3.5, y, x + 3.5, y);
-        seg(x, y - 3.5, x, y + 3.5);
-        if (x - 2.5 >= rect.minX && x + 2.5 <= rect.maxX && y - 2.5 >= rect.minY && y + 2.5 <= rect.maxY)
-          doc.circle(X(x), Y(y), 2.5 * fix, "S");
+        if (x < rect.minX - 5 || x > rect.maxX + 5 || y < rect.minY - 5 || y > rect.maxY + 5) continue;
+        const d = 3;
+        seg(x - d - 1.5, y, x + d + 1.5, y);
+        seg(x, y - d - 1.5, x, y + d + 1.5);
+        seg(x - d, y, x, y + d);
+        seg(x, y + d, x + d, y);
+        seg(x + d, y, x, y - d);
+        seg(x, y - d, x - d, y);
+        if (x - d >= rect.minX && x + d <= rect.maxX && y - d >= rect.minY && y + d <= rect.maxY) {
+          doc.triangle(X(x), Y(y), X(x + d), Y(y), X(x), Y(y + d), "F");
+          doc.triangle(X(x), Y(y), X(x - d), Y(y), X(x), Y(y - d), "F");
+        }
       }
 
       // Nails: outline at nail size plus a crosshair for centre-punching.
@@ -353,7 +362,7 @@ function drawCover(
     "1. Print at 100% / Actual size. Turn off any 'Fit to page' scaling.",
     "2. Check the scale bar below with a ruler before assembling.",
     "3. Trim each page along its dashed CUT lines (top and left edges).",
-    "4. Lay it over its neighbour so the registration marks line up, then tape.",
+    "4. Lay it over its neighbour so the diamond registration marks line up, then tape.",
     "5. The dashed cross-hair lines are the canvas centre (0, 0).",
   ];
   for (const line of steps) {

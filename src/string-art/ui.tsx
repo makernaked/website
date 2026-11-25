@@ -126,12 +126,14 @@ export function LengthInput({
   units,
   onCommit,
   min,
+  max,
   placeholder,
 }: {
   value: number | null;
   units: Units;
   onCommit: (mm: number) => void;
   min?: number;
+  max?: number;
   placeholder?: string;
 }) {
   return (
@@ -141,9 +143,9 @@ export function LengthInput({
       placeholder={placeholder}
       parse={(s) => {
         const v = parseLength(s, units);
-        return v === null || (min !== undefined && v < min) ? null : v;
+        return v === null || (min !== undefined && v < min) || (max !== undefined && v > max) ? null : v;
       }}
-      onCommit={(v) => onCommit(min !== undefined ? Math.max(min, v) : v)}
+      onCommit={(v) => onCommit(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)))}
       step={(shift) => (units === "in" ? (shift ? 0.5 : 1 / 16) * MM_PER_IN : shift ? 10 : 1)}
     />
   );
