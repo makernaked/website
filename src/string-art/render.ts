@@ -245,6 +245,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: State, v: View, w: n
       if (overlay.hoverPiece?.id === o.id) {
         const pieces = worldThinChains(o);
         for (const i of overlay.hoverPiece.indices) {
+          // The pieces may have been rebuilt (undo, gap or layer change) since the hover.
+          if (!pieces[i]) continue;
           tracePolyline(ctx, pieces[i].pts, pieces[i].closed, v, w, h);
           ctx.strokeStyle = COLORS.select;
           ctx.lineWidth = 3;
@@ -390,7 +392,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: State, v: View, w: n
     ctx.lineWidth = 2;
     ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
     ctx.textBaseline = "middle";
-    for (const m of alignPoints(p, s.gcode, s.settings.spacing * 0.45)) {
+    for (const m of alignPoints(p, s.gcode, s.objects, s.settings.spacing * 0.45)) {
       const [sx, sy] = worldToScreen(v, w, h, p.nails[m.nail].x, p.nails[m.nail].y);
       ctx.strokeStyle = COLORS.align;
       ctx.beginPath();

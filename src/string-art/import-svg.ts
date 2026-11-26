@@ -31,6 +31,37 @@ interface SubPath {
 
 const SKIP = new Set(["defs", "clipPath", "mask", "symbol", "marker", "pattern", "metadata", "title", "desc", "style", "script", "linearGradient", "radialGradient", "filter"]);
 
+/** Elements that run script, hold other documents or change attributes over time; none draw anything used here. */
+const UNSAFE = new Set(["script", "foreignObject", "animate", "animateMotion", "animateTransform", "set", "discard", "handler", "listener"]);
+
+/** CSS with imports and outside url()s taken out; references within the file (url(#id)) stay. */
+function localCSS(css: string): string {
+  return css
+    .replace(/\\/g, "")
+    .replace(/@import[^;]*;?/gi, "")
+    .replace(/url\(\s*(?!['"]?#)[^)]*\)/gi, "none");
+}
+
+/**
+ * Takes out anything in an untrusted file that could run script or reach the network
+ * once it's put in the page: script and foreign elements, event handlers, and links,
+ * images and styles that point outside the file.
+ */
+function sanitize(root: Element) {
+  for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
+    if (el !== root && (el.namespaceURI !== root.namespaceURI || UNSAFE.has(el.localName))) {
+      el.remove();
+      continue;
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.localName.toLowerCase();
+      if (name.startsWith("on") || ((name === "href" || name === "src") && !attr.value.trim().startsWith("#"))) el.removeAttributeNode(attr);
+      else if (/url\(|@import|\\/i.test(attr.value)) attr.value = localCSS(attr.value);
+    }
+    if (el.localName === "style") el.textContent = localCSS(el.textContent ?? "");
+  }
+}
+
 const UNIT_MM: Record<string, number> = {
   mm: 1,
   cm: 10,
@@ -249,9 +280,11 @@ export function importSVG(text: string): ImportResult {
   let skippedImages = 0;
 
   // Work on a live (hidden) copy so computed styles resolve CSS classes and inheritance.
+  // It's in the page while it's read, so nothing that could run or load is copied.
   const host = document.createElement("div");
   // Off-screen rather than visibility:hidden, which every element would inherit.
   host.style.cssText = "position:absolute;left:-10000px;top:0;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none";
+  sanitize(root);
   const live = document.importNode(root, true) as unknown as SVGSVGElement;
   host.appendChild(live);
   document.body.appendChild(host);

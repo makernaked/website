@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import { artToWorld, distToSegment, normalizeDegrees, objBounds, pointInPolygon, rotateObj, toLocal, unionBounds, worldContours } from "./geometry";
 import { importFiles } from "./io";
-import { patternKey } from "./pattern";
 import { chainLines, thinGraph } from "./outline";
 import { regionAt, worldChainAt, worldChains, worldThinChains } from "./regions";
 import {
@@ -29,7 +28,11 @@ import {
   getState,
   mapObjects,
   moveSelection,
+  notify,
   paste,
+  patternStale,
+  putBackNail,
+  recalcPending,
   redo,
   rotateSelection,
   select,
@@ -39,9 +42,9 @@ import {
   setState,
   subscribe,
   paintLineWidth,
+  removeNail,
   shadeRegion,
   toggleLine,
-  toggleNail,
   toggleAlignNail,
   toggleRegion,
   undo,
@@ -96,7 +99,7 @@ export default function CanvasView() {
       const { w, h } = size.current;
       if (!w || !h) return;
       const s = getState();
-      overlay.current.patternStale = !!s.pattern && s.pattern.key !== patternKey(s.objects, s.settings);
+      overlay.current.patternStale = patternStale(s);
       if (s.pickMode !== "regions" && s.pickMode !== "shade") overlay.current.hoverRegion = null;
       if (s.pickMode !== "lines") overlay.current.hoverLine = null;
       if (s.pickMode !== "widths") overlay.current.hoverPiece = null;
@@ -243,22 +246,27 @@ export default function CanvasView() {
       return null;
     };
 
-    /** A removed-nail marker (to put back) or a nail from the last calculation (to remove). */
-    const nailHit = (sx: number, sy: number, removed = true) => {
+    /**
+     * Whichever is closest: a removed-nail marker (to put back, by its index in `removed`)
+     * or a nail from the last calculation (to remove, by its index in `nail`).
+     */
+    const nailHit = (sx: number, sy: number, markers = true) => {
       const s = getState();
       const [x, y] = toWorld(sx, sy);
       const zoom = getView().zoom;
-      const within = Math.max(8, (s.settings.nailDiameter / 2) * zoom + 4) / zoom;
+      let bestD = Math.max(8, (s.settings.nailDiameter / 2) * zoom + 4) / zoom;
+      let best: { id: string; x: number; y: number; removed: number } | { id: string; x: number; y: number; nail: number } | null = null;
       for (const o of s.objects) {
-        if (o.type !== "art" || !removed) continue;
-        for (const [lx, ly] of o.removedNails ?? []) {
+        if (o.type !== "art" || !markers) continue;
+        for (const [k, [lx, ly]] of (o.removedNails ?? []).entries()) {
           const [wx, wy] = artToWorld(o, lx, ly);
-          if (Math.hypot(wx - x, wy - y) < within) return { id: o.id, x: wx, y: wy };
+          const d = Math.hypot(wx - x, wy - y);
+          if (d >= bestD) continue;
+          bestD = d;
+          best = { id: o.id, x: wx, y: wy, removed: k };
         }
       }
-      let best: { id: string; x: number; y: number } | null = null;
-      let bestD = within;
-      for (const n of s.pattern?.nails ?? []) {
+      for (const [i, n] of (s.pattern?.nails ?? []).entries()) {
         const d = Math.hypot(n.x - x, n.y - y);
         if (d >= bestD) continue;
         // Older patterns don't record the artwork; fall back to whichever contains the nail.
@@ -270,9 +278,17 @@ export default function CanvasView() {
           })?.id;
         if (!id) continue;
         bestD = d;
-        best = { id, x: n.x, y: n.y };
+        best = { id, x: n.x, y: n.y, nail: i };
       }
       return best;
+    };
+
+    /** Nails picked from an out-of-date pattern would be where they were before the change. */
+    const pickable = () => {
+      // A pending recalculation is from the user's own nail edits, which don't move nails.
+      if (!patternStale() || recalcPending()) return true;
+      notify("The artwork or nail settings changed after the last calculation. Recalculate the pattern before picking nails.", "error");
+      return false;
     };
 
     const setCursor = (sx: number, sy: number) => {
@@ -318,12 +334,14 @@ export default function CanvasView() {
       }
       if (mode === "nails") {
         const hit = nailHit(sx, sy);
-        if (hit) toggleNail(hit.id, hit.x, hit.y);
+        if (!hit) return;
+        if ("removed" in hit) putBackNail(hit.id, hit.removed);
+        else if (pickable()) removeNail(hit.id, hit.x, hit.y);
         return;
       }
       if (mode === "alignNails") {
         const hit = nailHit(sx, sy, false);
-        if (hit) toggleAlignNail(hit.x, hit.y);
+        if (hit && "nail" in hit && pickable()) toggleAlignNail(hit.nail);
         return;
       }
       if (mode === "widths") {
@@ -500,6 +518,7 @@ export default function CanvasView() {
 
     const onLeave = () => {
       overlay.current.cursor = null;
+      overlay.current.hoverPiece = null;
       requestDraw();
     };
 

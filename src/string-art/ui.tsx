@@ -83,7 +83,8 @@ function DraftInput({
   const [draft, setDraft] = useState<string | null>(null);
   const cancelled = useRef(false);
   const commit = (text: string | null) => {
-    if (text !== null && !cancelled.current) {
+    // Untouched text is the value rounded for display, so committing it would change the value.
+    if (text !== null && text !== shown && !cancelled.current) {
       const v = parse(text);
       if (v !== null && Number.isFinite(v)) onCommit(v);
     }

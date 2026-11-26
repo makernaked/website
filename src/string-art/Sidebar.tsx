@@ -4,17 +4,17 @@ import { useMemo, useState } from "react";
 import { edgeToEdge, normalizeDegrees, regularRadius, regularSize } from "./geometry";
 import { alignPoints, boardEdge, cncTransform, MAX_DEPTH, MIN_SAFE_Z, peckDepths, pointLength } from "./cnc";
 import { exportDXF, exportGcode, exportPDF, exportAlignGcode } from "./io";
-import { patternKey, patternStats } from "./pattern";
+import { patternStats } from "./pattern";
 import { artGap, artLineWidth, layerIncluded, openLineCount } from "./outline";
 import { arrangement, isFilled } from "./regions";
 import { groupBounds } from "./render";
 import {
   align,
   type AlignMode,
-  calculatePattern,
   centerSelectionOnCanvas,
   distribute,
   getState,
+  patternStale,
   reshapeRef,
   rotateSelection,
   select,
@@ -29,6 +29,7 @@ import {
   setArtLineWidth,
   setSelectionBounds,
   setState,
+  tryCalculatePattern,
   updateObject,
   useEditor,
 } from "./store";
@@ -209,6 +210,8 @@ function ObjectProps({ o, units }: { o: Obj; units: Units }) {
     <Section title={o.type === "art" ? "Artwork" : "Reference shape"}>
       <Field label="Name">
         <input
+          // Keyed by the name so an undo or redo shows the name it went back to.
+          key={o.name}
           className="w-full rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm outline-none focus:border-amber-500"
           defaultValue={o.name}
           onBlur={(e) => e.target.value.trim() && e.target.value !== o.name && updateObject(o.id, { name: e.target.value.trim() })}
@@ -480,8 +483,8 @@ function NailsPanel() {
   const pattern = useEditor((s) => s.pattern);
   const objects = useEditor((s) => s.objects);
   const display = useEditor((s) => s.display);
-  const [busy, setBusy] = useState(false);
-  const stale = useMemo(() => !!pattern && pattern.key !== patternKey(objects, settings), [pattern, objects, settings]);
+  const [busy, calculate] = useCalculate();
+  const stale = useEditor(patternStale);
   const stats = useMemo(() => (pattern ? patternStats(pattern, settings.nailDiameter) : null), [pattern, settings.nailDiameter]);
   const hasArt = objects.some((o) => o.type === "art");
   const u = unitLabel(units);
@@ -512,14 +515,6 @@ function NailsPanel() {
   const toggleMode = (mode: NonNullable<typeof pickMode>) => setState({ pickMode: pickMode === mode ? null : mode });
   const set = (patch: Partial<PatternSettings>) => setState((s) => ({ settings: { ...s.settings, ...patch } }));
   const show = (patch: Partial<typeof display>) => setState((s) => ({ display: { ...s.display, ...patch } }));
-  const calculate = () => {
-    setBusy(true);
-    // Let the button repaint before the (synchronous) calculation runs.
-    setTimeout(() => {
-      calculatePattern();
-      setBusy(false);
-    }, 30);
-  };
 
   return (
     <>
@@ -595,8 +590,8 @@ function NailsPanel() {
             </Btn>
             <Btn
               variant={pickMode === "nails" ? "primary" : "default"}
-              title="Click nails from the last calculation to take them out"
-              disabled={!pattern?.nails.length}
+              title={stale ? "Recalculate the pattern first" : "Click nails from the last calculation to take them out"}
+              disabled={pickMode !== "nails" && (!pattern?.nails.length || stale)}
               onClick={() => toggleMode("nails")}
             >
               {pickMode === "nails" ? "Done" : "Remove nails"}
@@ -768,6 +763,20 @@ function NailsPanel() {
   );
 }
 
+/** Calculates the pattern after the button has had a chance to show that it's busy. */
+function useCalculate(): [boolean, () => void] {
+  const [busy, setBusy] = useState(false);
+  const calculate = () => {
+    setBusy(true);
+    // Let the button repaint before the (synchronous) calculation runs.
+    setTimeout(() => {
+      tryCalculatePattern();
+      setBusy(false);
+    }, 30);
+  };
+  return [busy, calculate];
+}
+
 function boundsOf(pts: Pt[]): Bounds {
   return {
     minX: Math.min(...pts.map((p) => p[0])),
@@ -828,18 +837,23 @@ function ExportPanel() {
   const pattern = useEditor((s) => s.pattern);
   const objects = useEditor((s) => s.objects);
   const spacing = useEditor((s) => s.settings.spacing);
+  const nailDiameter = useEditor((s) => s.settings.nailDiameter);
   const pickMode = useEditor((s) => s.pickMode);
+  const stale = useEditor(patternStale);
+  const [busy, calculate] = useCalculate();
   const plan = useMemo(() => {
     const content = printBounds(getState());
     return content ? planTiles(content, print) : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- printBounds reads these from the store
-  }, [pattern, objects, print]);
+  }, [pattern, objects, print, nailDiameter]);
   const u = unitLabel(units);
   const gu = unitLabel(gcode.units);
   const setPrint = (patch: Partial<PrintSettings>) => setState((s) => ({ print: { ...s.print, ...patch } }));
   const setG = (patch: Partial<GcodeSettings>) => setState((s) => ({ gcode: { ...s.gcode, ...patch } }));
   const noPattern = !pattern?.nails.length;
-  const points = useMemo(() => (pattern ? alignPoints(pattern, gcode, spacing * 0.45) : []), [pattern, gcode, spacing]);
+  // Files from an out-of-date pattern would put the nails where they were before the change.
+  const blocked = noPattern || stale;
+  const points = useMemo(() => (pattern ? alignPoints(pattern, gcode, objects, spacing * 0.45) : []), [pattern, gcode, objects, spacing]);
   const edge = useMemo(() => boardEdge(objects), [objects]);
   const at = pattern ? cncTransform(pattern, gcode) : null;
   const gk = gcode.units === "in" ? MM_PER_IN : 1;
@@ -847,6 +861,17 @@ function ExportPanel() {
 
   return (
     <>
+      {stale && (
+        <Section title="Pattern out of date">
+          <p className="text-xs text-amber-300">
+            The artwork or nail settings changed after the last calculation. Recalculate before downloading, so the template and CNC
+            files have the nails where they are now.
+          </p>
+          <Btn variant="primary" className="w-full" onClick={calculate} disabled={busy}>
+            {busy ? "Calculating…" : "Recalculate pattern"}
+          </Btn>
+        </Section>
+      )}
       <Section title="Print template (PDF)">
         <Row>
           <Field label="Paper">
@@ -909,7 +934,7 @@ function ExportPanel() {
             {plan.pw > plan.ph ? "landscape" : "portrait"}) plus a cover page{print.sequence ? " and the stringing order" : ""}.
           </p>
         )}
-        <Btn variant="primary" className="w-full" onClick={() => void exportPDF()} disabled={noPattern}>
+        <Btn variant="primary" className="w-full" onClick={() => void exportPDF()} disabled={blocked}>
           Download PDF
         </Btn>
         {noPattern && <p className="text-xs text-neutral-500">Calculate a nail pattern first.</p>}
@@ -1058,10 +1083,10 @@ function ExportPanel() {
           GRBL-style G-code, nails visited in nearest-neighbour order. Dry-run above the work first.
         </p>
         <div className="grid grid-cols-2 gap-2">
-          <Btn onClick={exportGcode} disabled={noPattern}>
+          <Btn onClick={exportGcode} disabled={blocked}>
             G-code (.nc)
           </Btn>
-          <Btn onClick={exportDXF} disabled={noPattern}>
+          <Btn onClick={exportDXF} disabled={blocked}>
             DXF of nails
           </Btn>
         </div>
@@ -1087,7 +1112,7 @@ function ExportPanel() {
           <Btn
             variant={pickMode === "alignNails" ? "primary" : "default"}
             onClick={() => setState({ pickMode: pickMode === "alignNails" ? null : "alignNails" })}
-            disabled={noPattern}
+            disabled={pickMode !== "alignNails" && blocked}
           >
             {pickMode === "alignNails" ? "Done" : "Pick nails"}
           </Btn>
@@ -1125,7 +1150,7 @@ function ExportPanel() {
         {!noPattern && !edge && (
           <p className="text-[11px] text-neutral-500">Add the board as a reference shape to see how far each nail is from its edge.</p>
         )}
-        <Btn className="w-full" onClick={exportAlignGcode} disabled={noPattern}>
+        <Btn className="w-full" onClick={exportAlignGcode} disabled={blocked}>
           Alignment (.nc)
         </Btn>
       </Section>

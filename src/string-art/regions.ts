@@ -1,6 +1,6 @@
 import { artToWorld, pointInPolygon, polygonArea, toLocal, toWorld } from "./geometry";
 import { buildGraph, chainMidpoint, edgeKey, type Graph, nearestChain } from "./graph";
-import { artGap, artLineKey, artLines, layerIncluded, matchTolerance, occluders, thinGraph } from "./outline";
+import { artGap, artLineKey, artLines, cached, layerIncluded, matchTolerance, occluders, thinGraph } from "./outline";
 import type { Artwork, Contour, Pt } from "./types";
 
 /**
@@ -44,20 +44,6 @@ interface Base extends Arrangement {
 
 const baseCache = new WeakMap<Contour[], Map<string, Base>>();
 const effectiveCache = new WeakMap<Contour[], Map<string, Arrangement>>();
-
-function cached<T>(store: WeakMap<Contour[], Map<string, T>>, a: Artwork, key: string, make: () => T): T {
-  let byKey = store.get(a.contours);
-  if (!byKey) {
-    byKey = new Map();
-    store.set(a.contours, byKey);
-  }
-  let v = byKey.get(key);
-  if (v === undefined) {
-    v = make();
-    byKey.set(key, v);
-  }
-  return v;
-}
 
 function base(a: Artwork): Base {
   return cached(baseCache, a, artLineKey(a), () => {
@@ -138,13 +124,20 @@ export function regionContains(r: Region, p: Pt): boolean {
   return pointInPolygon(p[0], p[1], r.pts[0]) && !r.pts.slice(1).some((h) => pointInPolygon(p[0], p[1], h));
 }
 
+const filledCache = new WeakMap<Artwork, boolean[]>();
+
 /** A saved fill choice inside the region wins (the latest); otherwise the default. */
 export function isFilled(a: Artwork, index: number): boolean {
-  const r = arrangement(a).regions[index];
-  if (!r) return false;
-  const fills = a.fills ?? [];
-  for (let i = fills.length - 1; i >= 0; i--) if (regionContains(r, fills[i].at)) return fills[i].on;
-  return r.defaultFill;
+  let filled = filledCache.get(a);
+  if (!filled) {
+    const fills = a.fills ?? [];
+    filled = arrangement(a).regions.map((r) => {
+      for (let i = fills.length - 1; i >= 0; i--) if (regionContains(r, fills[i].at)) return fills[i].on;
+      return r.defaultFill;
+    });
+    filledCache.set(a, filled);
+  }
+  return filled[index] ?? false;
 }
 
 const worldCache = new WeakMap<Artwork, Pt[][][]>();

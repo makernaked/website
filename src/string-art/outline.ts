@@ -60,7 +60,11 @@ export function maxLineWeight(a: Artwork): number {
   return a.contours.reduce((m, c) => (!c.closed && c.weight ? Math.max(m, c.weight) : m), 0);
 }
 
-function cached<T>(store: WeakMap<Contour[], Map<string, T>>, a: Artwork, key: string, make: () => T): T {
+/** How many settings (gap, widths, layers, cuts) are remembered per drawing, so undo and redo stay quick. */
+const CACHED_KEYS = 16;
+
+/** A result for an artwork's drawing and settings, kept for the drawing's most recent settings. */
+export function cached<T>(store: WeakMap<Contour[], Map<string, T>>, a: Artwork, key: string, make: () => T): T {
   let byKey = store.get(a.contours);
   if (!byKey) {
     byKey = new Map();
@@ -69,8 +73,10 @@ function cached<T>(store: WeakMap<Contour[], Map<string, T>>, a: Artwork, key: s
   let v = byKey.get(key);
   if (v === undefined) {
     v = make();
-    byKey.set(key, v);
-  }
+    if (byKey.size >= CACHED_KEYS) byKey.delete(byKey.keys().next().value!);
+  } else byKey.delete(key);
+  // Most recently used last, so the least recently used goes first.
+  byKey.set(key, v);
   return v;
 }
 
@@ -125,10 +131,17 @@ export function pieceWidths(a: Artwork): number[] {
   });
 }
 
+const chainLineCache = new WeakMap<Graph, number[]>();
+
 /** The source line of each chain (from its first edge). */
 export function chainLines(g: Graph): number[] {
-  const edgeIndex = new Map(g.edges.map(([u, v], e) => [edgeKey(u, v), e]));
-  return g.chains.map((c) => g.src[edgeIndex.get(edgeKey(c.verts[0], c.verts[1])) ?? 0]?.line ?? -1);
+  let lines = chainLineCache.get(g);
+  if (!lines) {
+    const edgeIndex = new Map(g.edges.map(([u, v], e) => [edgeKey(u, v), e]));
+    lines = g.chains.map((c) => g.src[edgeIndex.get(edgeKey(c.verts[0], c.verts[1])) ?? 0]?.line ?? -1);
+    chainLineCache.set(g, lines);
+  }
+  return lines;
 }
 
 /**

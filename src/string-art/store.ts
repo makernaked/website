@@ -1,13 +1,15 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { artToWorld, normalizeDegrees, objBounds, regularRadius, regularSize, rotateObj, unionBounds, worldToArt } from "./geometry";
+import { pickedNail } from "./cnc";
+import { normalizeDegrees, objBounds, regularRadius, regularSize, rotateObj, unionBounds, worldToArt } from "./geometry";
 import type { RawContour } from "./import-svg";
 import { computePattern, patternKey } from "./pattern";
 import { nearestChain } from "./graph";
 import { chainLines, matchTolerance, thinGraph } from "./outline";
 import { arrangement, chainIndexAt, cutChains, isFilled, regionContains, worldChains, worldThinChains } from "./regions";
 import type {
+  AlignPick,
   Artwork,
   Bounds,
   DisplaySettings,
@@ -166,15 +168,21 @@ export function useEditor<T>(selector: (s: State) => T): T {
 // Persistence
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Set once a save fails, so the warning shows once rather than on every retry. */
+let saveFailed = false;
 
 function scheduleSave() {
   if (typeof window === "undefined") return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    saveTimer = null;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(serialize(state)));
+      saveFailed = false;
     } catch {
-      setState({ notice: { text: "Couldn't autosave: browser storage is full. Use Save to keep a copy.", kind: "error" } });
+      if (saveFailed) return;
+      saveFailed = true;
+      notify("Couldn't autosave: browser storage is full. Use Save to keep a copy.", "error");
     }
   }, 400);
 }
@@ -197,12 +205,14 @@ function deserialize(data: unknown): Partial<State> | null {
   if (!data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
   if (d.app !== "makernaked-string-art" || !Array.isArray(d.objects)) return null;
+  // Alignment picks used to be plain world points.
+  const gcode = d.gcode as (Omit<Partial<GcodeSettings>, "alignNails"> & { alignNails?: (AlignPick | Pt)[] }) | undefined;
   return {
     units: d.units === "mm" ? "mm" : "in",
     objects: (d.objects as Obj[]).map((o) => ({ ...o, rotation: o.rotation ?? 0 })),
     settings: { ...DEFAULT_SETTINGS, ...(d.settings as object) },
     print: { ...DEFAULT_PRINT, ...(d.print as object) },
-    gcode: { ...DEFAULT_GCODE, ...(d.gcode as object) },
+    gcode: { ...DEFAULT_GCODE, ...gcode, alignNails: (gcode?.alignNails ?? []).map((a) => (Array.isArray(a) ? { at: a } : a)) },
     display: { ...DEFAULT_DISPLAY, ...(d.display as object) },
     pattern: (d.pattern as Pattern) ?? null,
   };
@@ -665,30 +675,40 @@ export function restoreWidths() {
 }
 
 /**
- * Takes out the nail at a world point, or puts back a removed one there. Removed
- * nails are kept by position on the artwork, so they survive recalculating.
+ * Takes out the nail at a world point. Removed nails are kept by position on the
+ * artwork, so they survive recalculating.
  */
-export function toggleNail(artId: string, x: number, y: number) {
-  const a = state.objects.find((o): o is Artwork => o.id === artId && o.type === "art");
+export function removeNail(artId: string, x: number, y: number) {
+  const a = findArt(artId);
   if (!a) return;
-  const list = a.removedNails ?? [];
-  const within = state.settings.spacing * 0.45;
-  const i = list.findIndex(([lx, ly]) => {
-    const [wx, wy] = artToWorld(a, lx, ly);
-    return Math.hypot(wx - x, wy - y) < within;
-  });
-  const removedNails = i >= 0 ? list.filter((_, k) => k !== i) : [...list, worldToArt(a, x, y)];
+  updateObject(artId, { removedNails: [...(a.removedNails ?? []), worldToArt(a, x, y)] } as Partial<Artwork>);
+  autoRecalculate();
+}
+
+/** Puts back a removed nail, by its index in the artwork's list. */
+export function putBackNail(artId: string, index: number) {
+  const a = findArt(artId);
+  if (!a?.removedNails?.[index]) return;
+  const removedNails = a.removedNails.filter((_, k) => k !== index);
   updateObject(artId, { removedNails: removedNails.length ? removedNails : undefined } as Partial<Artwork>);
   autoRecalculate();
 }
 
-/** Adds the nail at a world point to the CNC alignment run, or takes it off again. */
-export function toggleAlignNail(x: number, y: number) {
-  const within = state.settings.spacing * 0.45;
-  const list = state.gcode.alignNails;
-  const i = list.findIndex(([px, py]) => Math.hypot(px - x, py - y) < within);
-  const alignNails: Pt[] = i >= 0 ? list.filter((_, k) => k !== i) : [...list, [x, y]];
-  setState((s) => ({ gcode: { ...s.gcode, alignNails } }));
+/** Adds a nail of the current pattern to the CNC alignment run, or takes it off again. */
+export function toggleAlignNail(nail: number) {
+  const s = state;
+  const n = s.pattern?.nails[nail];
+  if (!n) return;
+  const within = s.settings.spacing * 0.45;
+  const list = s.gcode.alignNails;
+  const picked = list.filter((a) => pickedNail(s.pattern!, s.objects, a, within) === nail);
+  let alignNails: AlignPick[];
+  if (picked.length) alignNails = list.filter((a) => !picked.includes(a));
+  else {
+    const a = n.art ? findArt(n.art) : undefined;
+    alignNails = [...list, a ? { art: a.id, at: worldToArt(a, n.x, n.y) } : { at: [n.x, n.y] }];
+  }
+  setState({ gcode: { ...s.gcode, alignNails } });
 }
 
 export function restoreNails() {
@@ -767,7 +787,35 @@ export function calculatePattern() {
   setState({ pattern });
 }
 
+let staleMemo: { pattern: Pattern; objects: Obj[]; settings: PatternSettings; stale: boolean } | null = null;
+
+/** Whether the artwork or nail settings changed after the pattern was calculated. */
+export function patternStale(s: State = state): boolean {
+  const { pattern, objects, settings } = s;
+  if (!pattern) return false;
+  const m = staleMemo;
+  if (m?.pattern === pattern && m.objects === objects && m.settings === settings) return m.stale;
+  const stale = pattern.key !== patternKey(objects, settings);
+  staleMemo = { pattern, objects, settings, stale };
+  return stale;
+}
+
+/** Recalculates, showing an error rather than throwing if the calculation fails. */
+export function tryCalculatePattern() {
+  try {
+    calculatePattern();
+  } catch (e) {
+    console.error(e);
+    notify(`Couldn't calculate the pattern: ${e instanceof Error ? e.message : "unexpected error"}.`, "error");
+  }
+}
+
 let recalcTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Whether an edit is about to bring the pattern up to date by itself. */
+export function recalcPending(): boolean {
+  return recalcTimer !== null;
+}
 
 /**
  * Brings an existing pattern up to date shortly after region, line and nail
@@ -778,7 +826,7 @@ function autoRecalculate() {
   if (recalcTimer) clearTimeout(recalcTimer);
   recalcTimer = setTimeout(() => {
     recalcTimer = null;
-    if (state.pattern && state.pattern.key !== patternKey(state.objects, state.settings)) calculatePattern();
+    if (patternStale()) tryCalculatePattern();
   }, 120);
 }
 

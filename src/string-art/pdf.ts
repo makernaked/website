@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import { worldContours } from "./geometry";
+import { emptyBounds, extendBounds, worldContours } from "./geometry";
 import { worldEdges } from "./regions";
 import { patternStats } from "./pattern";
 import type { State } from "./store";
@@ -164,7 +164,7 @@ export function buildPDF(s: State): Blob {
   const stats = patternStats(p, s.settings.nailDiameter);
   const pageCount = t.cols * t.rows;
 
-  drawCover(doc, s, t, content, stats, pageCount);
+  drawCover(doc, s, t, stats, pageCount);
 
   const arm = nailR + 1.2;
   const labels = ps.labels
@@ -318,7 +318,6 @@ function drawCover(
   doc: jsPDF,
   s: State,
   t: TilePlan,
-  content: Bounds,
   stats: ReturnType<typeof patternStats>,
   pageCount: number,
 ) {
@@ -339,8 +338,11 @@ function drawCover(
   doc.setTextColor(30);
   doc.setFontSize(10);
   y += 10;
-  const W = content.maxX - content.minX;
-  const H = content.maxY - content.minY;
+  // Outer edge to outer edge of the nails (the printed area is padded beyond this).
+  const nails = emptyBounds();
+  for (const n of p.nails) extendBounds(nails, n.x, n.y);
+  const W = nails.maxX - nails.minX + s.settings.nailDiameter;
+  const H = nails.maxY - nails.minY + s.settings.nailDiameter;
   const info = [
     `Pattern size: ${formatLengthWithUnit(W, u, 1)} × ${formatLengthWithUnit(H, u, 1)}`,
     `Nails: ${stats.nails} in ${stats.shapes} shape${stats.shapes === 1 ? "" : "s"}${stats.strings > stats.shapes ? ` (${stats.strings} strings)` : ""}, spaced ${formatLengthWithUnit(s.settings.spacing, u)}`,

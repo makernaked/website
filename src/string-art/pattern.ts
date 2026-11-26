@@ -1,7 +1,7 @@
 import { artToWorld, dist, distToSegment } from "./geometry";
 import { placeContourNails } from "./nails";
 import { artLineKey } from "./outline";
-import { graphChains } from "./graph";
+import { edgeKey, graphChains } from "./graph";
 import { type Arrangement, arrangement, isFilled, regionContains, worldRegions } from "./regions";
 import { layerShading } from "./shading";
 import { fillIsland } from "./stringing";
@@ -44,9 +44,6 @@ export function islandLabel(i: number): string {
   }
   return s;
 }
-
-const edgeKey = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
-
 
 interface ArtBase {
   art: Artwork;

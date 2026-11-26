@@ -1,5 +1,5 @@
-import { distToSegment, pointInPolygon, polygonArea, worldContours } from "./geometry";
-import type { GcodeSettings, Obj, Pattern, Pt } from "./types";
+import { artToWorld, distToSegment, pointInPolygon, polygonArea, worldContours } from "./geometry";
+import type { AlignPick, Artwork, GcodeSettings, Obj, Pattern, Pt } from "./types";
 import { MM_PER_IN } from "./units";
 
 /** Maps a world point to output units, shifted to the chosen origin and by the job move. */
@@ -33,11 +33,31 @@ export interface AlignPoint {
   why: "far left" | "far top" | "far right" | "far bottom" | "picked";
 }
 
+/** The nail an alignment pick is on: the nearest within `within` of where its artwork is now, or -1. */
+export function pickedNail(p: Pattern, objects: Obj[], pick: AlignPick, within: number): number {
+  let at = pick.at;
+  if (pick.art) {
+    const a = objects.find((o): o is Artwork => o.id === pick.art && o.type === "art");
+    if (!a) return -1;
+    at = artToWorld(a, pick.at[0], pick.at[1]);
+  }
+  let best = -1;
+  let bestD = within;
+  p.nails.forEach((n, i) => {
+    const d = Math.hypot(n.x - at[0], n.y - at[1]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
 /**
  * Nails for the alignment run: the outermost on each side plus any picked (matched to
  * the nearest nail within `within`), in order round the design from the left.
  */
-export function alignPoints(p: Pattern, g: GcodeSettings, within: number): AlignPoint[] {
+export function alignPoints(p: Pattern, g: GcodeSettings, objects: Obj[], within: number): AlignPoint[] {
   const nails = p.nails;
   if (!nails.length) return [];
   const why = new Map<number, AlignPoint["why"]>();
@@ -52,16 +72,8 @@ export function alignPoints(p: Pattern, g: GcodeSettings, within: number): Align
   outermost((_, y) => y, "far top");
   outermost((x) => x, "far right");
   outermost((_, y) => -y, "far bottom");
-  for (const [x, y] of g.alignNails) {
-    let best = -1;
-    let bestD = within;
-    nails.forEach((n, i) => {
-      const d = Math.hypot(n.x - x, n.y - y);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
-      }
-    });
+  for (const pick of g.alignNails) {
+    const best = pickedNail(p, objects, pick, within);
     if (best >= 0 && !why.has(best)) why.set(best, "picked");
   }
   let cx = 0;
@@ -258,8 +270,11 @@ export function buildGcode(p: Pattern, g: GcodeSettings): string {
   ]);
   if (g.mode === "laser") {
     lines.push("M5");
+    // GRBL's laser mode ($32=1) keeps the laser off while the motion mode is G0, so a
+    // zero-length G1 makes it G1 before the laser is switched on for the dot.
+    const feed = `F${f(1000 * k)}`;
     for (const [x, y] of pts) {
-      lines.push(`G0 X${f(x)} Y${f(y)}`, `M3 S${Math.round(g.laserPower)}`, `G4 P${g.laserDwell.toFixed(3)}`, "M5");
+      lines.push(`G0 X${f(x)} Y${f(y)}`, `G1 X${f(x)} Y${f(y)} ${feed}`, `M3 S${Math.round(g.laserPower)}`, `G4 P${g.laserDwell.toFixed(3)}`, "M5");
     }
   } else {
     const safe = `G0 Z${f(g.safeZ * k)}`;

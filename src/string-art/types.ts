@@ -154,6 +154,12 @@ export interface PrintSettings {
   scale: number;
 }
 
+/** A nail picked for the alignment run, kept on its artwork (in the artwork's own units) so it follows moves; world mm without `art`. */
+export interface AlignPick {
+  art?: string;
+  at: Pt;
+}
+
 export interface GcodeSettings {
   mode: "plunge" | "laser";
   units: Units;
@@ -181,8 +187,8 @@ export interface GcodeSettings {
   alignHeight: number;
   /** Seconds the alignment run waits over each nail; 0 waits for Resume */
   alignPause: number;
-  /** Nails picked for the alignment run (world mm), besides the outermost on each side */
-  alignNails: Pt[];
+  /** Nails picked for the alignment run, besides the outermost on each side */
+  alignNails: AlignPick[];
   /** Shifts the whole job to correct the setup after an alignment run (mm; +X right, +Y up) */
   moveX: number;
   moveY: number;

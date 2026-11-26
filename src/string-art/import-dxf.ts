@@ -1,4 +1,7 @@
 import DxfParser from "dxf-parser";
+import type DxfArrayScanner from "dxf-parser/dist/DxfArrayScanner";
+import type { IGroup } from "dxf-parser/dist/DxfArrayScanner";
+import { checkCommonEntityProperties, parsePoint } from "dxf-parser/dist/ParseHelpers";
 import type {
   IArcEntity,
   ICircleEntity,
@@ -18,6 +21,23 @@ import { MM_PER_IN } from "./units";
 const INSUNITS_MM: Record<number, number> = { 1: MM_PER_IN, 2: MM_PER_IN * 12, 4: 1, 5: 10, 6: 1000 };
 
 type Xf = (p: Pt) => Pt;
+
+/** dxf-parser's own CIRCLE handler drops the extrusion, which is how a mirrored circle says it's mirrored. */
+class CircleHandler {
+  ForEntityName = "CIRCLE" as const;
+  parseEntity(scanner: DxfArrayScanner, curr: IGroup) {
+    const entity = { type: curr.value } as ICircleEntity & { extrusionDirectionZ?: number };
+    curr = scanner.next();
+    while (!scanner.isEOF() && curr.code !== 0) {
+      if (curr.code === 10) entity.center = parsePoint(scanner);
+      else if (curr.code === 40) entity.radius = curr.value as number;
+      else if (curr.code === 230) entity.extrusionDirectionZ = curr.value as number;
+      else checkCommonEntityProperties(entity, curr, scanner);
+      curr = scanner.next();
+    }
+    return entity;
+  }
+}
 
 const ARC_STEPS = 128;
 
@@ -142,7 +162,9 @@ export function importDXF(text: string, fallbackUnits: Units): ImportResult {
   const warnings: string[] = [];
   // Some exporters omit the closing EOF record, which the parser insists on.
   if (!/\n\s*EOF\s*$/.test(text)) text = `${text.trimEnd()}\n0\nEOF\n`;
-  const dxf = new DxfParser().parseSync(text);
+  const parser = new DxfParser();
+  parser.registerEntityHandler(CircleHandler);
+  const dxf = parser.parseSync(text);
   if (!dxf) throw new Error("This doesn't look like a valid DXF file.");
 
   const insUnits = Number(dxf.header?.$INSUNITS ?? 0);
@@ -193,8 +215,8 @@ export function importDXF(text: string, fallbackUnits: Units): ImportResult {
         break;
       }
       case "CIRCLE": {
-        const c = e as ICircleEntity;
-        emit(arcPoints(c.center.x, c.center.y, c.radius, c.radius, 0, 0, 2 * Math.PI).slice(0, -1), true, ocs(c as unknown as IArcEntity, xf));
+        const c = e as ICircleEntity & { extrusionDirectionZ?: number };
+        emit(arcPoints(c.center.x, c.center.y, c.radius, c.radius, 0, 0, 2 * Math.PI).slice(0, -1), true, ocs(c, xf));
         break;
       }
       case "ARC": {

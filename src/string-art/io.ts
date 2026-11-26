@@ -1,10 +1,11 @@
 "use client";
 
 import { alignPoints, buildAlignGcode, buildDXF, buildGcode, gcodeProblem } from "./cnc";
-import { objBounds } from "./geometry";
+import { objBounds, unionBounds } from "./geometry";
 import { importDXF } from "./import-dxf";
 import { importSVG } from "./import-svg";
-import { addObjects, getState, loadProject, makeArtwork, notify, projectJSON } from "./store";
+import { addObjects, getState, loadProject, makeArtwork, notify, patternStale, projectJSON } from "./store";
+import type { Pattern } from "./types";
 import { fit, isVisible } from "./view";
 
 export function download(name: string, data: Blob | string, type = "text/plain") {
@@ -33,19 +34,28 @@ export function pickFiles(accept: string, multiple = false): Promise<File[]> {
 
 export const ART_ACCEPT = ".svg,.dxf,image/svg+xml";
 
-/** Imports SVG/DXF artwork files, or a project file if one is dropped. */
+const extension = (file: File) => file.name.toLowerCase().split(".").pop();
+
+/** Imports SVG/DXF artwork files. A project file among them is opened first and the artwork added to it. */
 export async function importFiles(files: File[]) {
   const added = [];
   const warnings: string[] = [];
+  const [project, ...others] = files.filter((f) => extension(f) === "json");
+  let opened = "";
+  if (project) {
+    try {
+      loadProject(await project.text());
+      opened = `Opened ${project.name}.`;
+    } catch (e) {
+      warnings.push(`${project.name}: ${e instanceof Error ? e.message : "could not be read."}`);
+    }
+    for (const f of others) warnings.push(`${f.name}: only one project can be open at a time.`);
+  }
   for (const file of files) {
-    const ext = file.name.toLowerCase().split(".").pop();
+    const ext = extension(file);
+    if (ext === "json") continue;
     try {
       const text = await file.text();
-      if (ext === "json") {
-        loadProject(text);
-        notify(`Opened ${file.name}`);
-        return;
-      }
       const result =
         ext === "dxf" ? importDXF(text, getState().units) : ext === "svg" ? importSVG(text) : null;
       if (!result) {
@@ -65,15 +75,11 @@ export async function importFiles(files: File[]) {
   }
   if (added.length) {
     addObjects(added);
-    const b = added.map(objBounds).reduce((a, c) => ({
-      minX: Math.min(a.minX, c.minX),
-      minY: Math.min(a.minY, c.minY),
-      maxX: Math.max(a.maxX, c.maxX),
-      maxY: Math.max(a.maxY, c.maxY),
-    }));
+    const b = unionBounds(added.map(objBounds))!;
     if (!isVisible(b)) fit(b);
   }
-  if (warnings.length) notify(warnings.join(" "), added.length ? "info" : "error");
+  const message = [opened, ...warnings].filter(Boolean).join(" ");
+  if (message) notify(message, added.length || opened ? "info" : "error");
 }
 
 export async function openProject() {
@@ -91,7 +97,22 @@ export function saveProject() {
   download("string-art-project.json", projectJSON(), "application/json");
 }
 
+/** The pattern to export, or null (after saying why) if there isn't one or it's out of date. */
+function exportPattern(): Pattern | null {
+  const s = getState();
+  if (!s.pattern?.nails.length) {
+    notify("Calculate the nail pattern first.", "error");
+    return null;
+  }
+  if (patternStale(s)) {
+    notify("The artwork or nail settings changed after the pattern was calculated. Recalculate it before exporting.", "error");
+    return null;
+  }
+  return s.pattern;
+}
+
 export async function exportPDF() {
+  if (!exportPattern()) return;
   try {
     const { buildPDF } = await import("./pdf");
     download("string-art-template.pdf", buildPDF(getState()));
@@ -101,24 +122,27 @@ export async function exportPDF() {
 }
 
 export function exportGcode() {
-  const s = getState();
-  if (!s.pattern?.nails.length) return notify("Calculate the nail pattern first.", "error");
-  const problem = gcodeProblem(s.gcode);
+  const p = exportPattern();
+  if (!p) return;
+  const { gcode } = getState();
+  const problem = gcodeProblem(gcode);
   if (problem) return notify(problem, "error");
-  download("string-art-nails.nc", buildGcode(s.pattern, s.gcode));
+  download("string-art-nails.nc", buildGcode(p, gcode));
 }
 
 export function exportAlignGcode() {
+  const p = exportPattern();
+  if (!p) return;
   const s = getState();
-  if (!s.pattern?.nails.length) return notify("Calculate the nail pattern first.", "error");
   const problem = gcodeProblem(s.gcode, true);
   if (problem) return notify(problem, "error");
-  const points = alignPoints(s.pattern, s.gcode, s.settings.spacing * 0.45);
-  download("string-art-alignment.nc", buildAlignGcode(s.pattern, s.gcode, points));
+  const points = alignPoints(p, s.gcode, s.objects, s.settings.spacing * 0.45);
+  download("string-art-alignment.nc", buildAlignGcode(p, s.gcode, points));
 }
 
 export function exportDXF() {
+  const p = exportPattern();
+  if (!p) return;
   const s = getState();
-  if (!s.pattern?.nails.length) return notify("Calculate the nail pattern first.", "error");
-  download("string-art-nails.dxf", buildDXF(s.pattern, s.gcode, s.settings.nailDiameter), "application/dxf");
+  download("string-art-nails.dxf", buildDXF(p, s.gcode, s.settings.nailDiameter), "application/dxf");
 }
