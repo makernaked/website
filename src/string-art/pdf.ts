@@ -3,8 +3,8 @@ import { emptyBounds, extendBounds, worldContours } from "./geometry";
 import { worldEdges } from "./regions";
 import { patternStats } from "./pattern";
 import type { State } from "./store";
-import { coverBar, PAPERS, planTiles, printBounds, tileLabel, type TilePlan } from "./tiles";
-import type { Bounds, Nail } from "./types";
+import { coverBar, PAPERS, planTiles, printBounds, tileAt, tileLabel, type TilePlan } from "./tiles";
+import type { Bounds, Island, Nail, Pt } from "./types";
 import { formatLengthWithUnit, formatLongLength, MM_PER_IN } from "./units";
 
 /** Liang–Barsky segment clipping. */
@@ -39,13 +39,39 @@ interface Label {
   size: number;
 }
 
+interface LabelItem {
+  /** The nail it belongs to. */
+  x: number;
+  y: number;
+  text: string;
+  /** Font sizes to try, largest first. */
+  sizes: number[];
+  /** A shape tag: bold, with this much room around the text for its dark box. */
+  pad?: number;
+}
+
+/** Half the width of a registration mark's diamond. */
+const MARK = 3;
+const TAG_PAD = 0.6;
+
+/** A string's tag: its shape's letter, plus which string if the shape has more than one. */
+const islandTag = (isl: Island) => (isl.part ? `${isl.label}·${isl.part.index}` : isl.label);
+
 /**
- * Where each nail's number goes, in world units (the text sits on the box's
- * bottom edge): the first spot around the nail clear of outlines, nail marks
- * and numbers already placed, trying beside the nail, then a little further
- * out, then smaller text; failing that, the least crowded spot.
+ * Where each label goes (the text sits on the box's bottom edge, inside any
+ * padding): the first spot around its nail clear of outlines, nail marks,
+ * blocked areas and labels already placed, trying beside the nail, then a
+ * little further out, then smaller text; failing that, the least crowded spot.
  */
-function placeLabels(doc: jsPDF, nails: Nail[], lines: ArrayLike<number>[], nailR: number, arm: number): Label[] {
+function placeLabels(
+  doc: jsPDF,
+  items: LabelItem[],
+  nails: { x: number; y: number }[],
+  lines: ArrayLike<number>[],
+  nailR: number,
+  arm: number,
+  blocked: Bounds[] = [],
+): Label[] {
   const cell = 5;
   const grid = new Map<string, { segs: number[]; nails: number[]; boxes: Bounds[] }>();
   const at = (i: number, j: number) => {
@@ -70,6 +96,7 @@ function placeLabels(doc: jsPDF, nails: Nail[], lines: ArrayLike<number>[], nail
     addSeg(n.x, n.y - arm, n.x, n.y + arm);
     at(Math.floor(n.x / cell), Math.floor(n.y / cell)).nails.push(k);
   });
+  for (const b of blocked) cells(b, (c) => c.boxes.push(b));
 
   const pad = 0.25;
   const hits = (b: Bounds) => {
@@ -93,13 +120,15 @@ function placeLabels(doc: jsPDF, nails: Nail[], lines: ArrayLike<number>[], nail
     return count;
   };
 
-  return nails.map((n) => {
+  const placed = items.map((n) => {
+    const pad = n.pad ?? 0;
+    doc.setFont("helvetica", n.pad === undefined ? "normal" : "bold");
     let best: Label | null = null;
     let bestHits = Infinity;
-    search: for (const size of [6, 5]) {
+    search: for (const size of n.sizes) {
       doc.setFontSize(size);
-      const w = doc.getTextWidth(n.label);
-      const h = size * 0.3528 * 0.72;
+      const w = doc.getTextWidth(n.text) + 2 * pad;
+      const h = size * 0.3528 * 0.72 + 2 * pad;
       for (const more of [0, 1.2]) {
         const d = nailR + 0.35 + more;
         const e = arm + 0.35 + more;
@@ -127,6 +156,73 @@ function placeLabels(doc: jsPDF, nails: Nail[], lines: ArrayLike<number>[], nail
     cells(best!.box, (c) => c.boxes.push(best!.box));
     return best!;
   });
+  doc.setFont("helvetica", "normal");
+  return placed;
+}
+
+/** A shape tag on the page: the letter in white on a dark box (x, y is the box's top-left). */
+function drawTag(doc: jsPDF, text: string, size: number, x: number, y: number, w: number, h: number, pad: number) {
+  doc.setFillColor(30, 30, 30);
+  doc.roundedRect(x, y, w, h, pad, pad, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(size);
+  doc.setTextColor(255);
+  doc.text(text, x + pad, y + h - pad);
+  doc.setFont("helvetica", "normal");
+}
+
+/**
+ * Registration marks, two along each seam on every page, each slid along its
+ * seam to the nearest spot clear of nails, and of outlines where it can be.
+ */
+function placeMarks(t: TilePlan, vSeams: number[], hSeams: number[], nails: Nail[], lines: ArrayLike<number>[], arm: number): Pt[] {
+  // A mark's arms reach half a millimetre short of a nail's crosshair.
+  const clear = MARK + 1.5 + arm + 0.5;
+  const marks: Pt[] = [];
+  const place = (pt: (v: number) => Pt, start: number, lo: number, hi: number) => {
+    const a = pt(lo);
+    const b = pt(hi);
+    const band: Bounds = { minX: a[0] - clear, maxX: b[0] + clear, minY: Math.min(a[1], b[1]) - clear, maxY: Math.max(a[1], b[1]) + clear };
+    const inBand = (x: number, y: number) => x >= band.minX && x <= band.maxX && y >= band.minY && y <= band.maxY;
+    const near = nails.filter((n) => inBand(n.x, n.y));
+    const segs: number[] = [];
+    for (const l of lines)
+      for (let i = 0; i < l.length; i += 4) {
+        if (Math.max(l[i], l[i + 2]) < band.minX || Math.min(l[i], l[i + 2]) > band.maxX) continue;
+        if (Math.max(l[i + 1], l[i + 3]) < band.minY || Math.min(l[i + 1], l[i + 3]) > band.maxY) continue;
+        segs.push(l[i], l[i + 1], l[i + 2], l[i + 3]);
+      }
+    let best = start;
+    let bestScore = Infinity;
+    search: for (let step = 0; step <= hi - lo; step++)
+      for (const v of step ? [start + step, start - step] : [start]) {
+        if (v < lo || v > hi) continue;
+        const [x, y] = pt(v);
+        let score = 0;
+        for (const n of near) if (Math.hypot(n.x - x, n.y - y) < clear) score += 10;
+        const box = { minX: x - MARK, maxX: x + MARK, minY: y - MARK, maxY: y + MARK };
+        for (let i = 0; i < segs.length; i += 4) if (clip(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], box)) score++;
+        if (score < bestScore) {
+          bestScore = score;
+          best = v;
+        }
+        if (!score) break search;
+      }
+    marks.push(pt(best));
+  };
+  for (const x of vSeams)
+    for (let r = 0; r < t.rows; r++)
+      for (const f of [0.25, 0.75]) {
+        const top = t.top - r * t.sy;
+        place((y) => [x, y], top - t.ah * f, top - t.ah * (f + 0.2), top - t.ah * (f - 0.2));
+      }
+  for (const y of hSeams)
+    for (let c = 0; c < t.cols; c++)
+      for (const f of [0.25, 0.75]) {
+        const left = t.x0 + c * t.sx;
+        place((x) => [x, y], left + t.aw * f, left + t.aw * (f - 0.2), left + t.aw * (f + 0.2));
+      }
+  return marks;
 }
 
 export function buildPDF(s: State): Blob {
@@ -153,29 +249,30 @@ export function buildPDF(s: State): Blob {
   // Seams between tiles, in world coordinates.
   const vSeams = Array.from({ length: t.cols - 1 }, (_, i) => t.x0 + (i + 1) * t.sx + overlap / 2);
   const hSeams = Array.from({ length: t.rows - 1 }, (_, i) => t.top - (i + 1) * t.sy - overlap / 2);
-  const marks: [number, number][] = [];
-  vSeams.forEach((x) => {
-    for (let r = 0; r < t.rows; r++) for (const f of [0.25, 0.75]) marks.push([x, t.top - r * t.sy - t.ah * f]);
-  });
-  hSeams.forEach((y) => {
-    for (let c = 0; c < t.cols; c++) for (const f of [0.25, 0.75]) marks.push([t.x0 + c * t.sx + t.aw * f, y]);
-  });
+  const arm = nailR + 1.2;
+  const outlines = s.objects.filter((o) => o.type === "art").map(worldEdges);
+  const marks = placeMarks(t, vSeams, hSeams, p.nails, outlines, arm);
 
   const stats = patternStats(p, s.settings.nailDiameter);
   const pageCount = t.cols * t.rows;
 
   drawCover(doc, s, t, stats, pageCount);
 
-  const arm = nailR + 1.2;
-  const labels = ps.labels
-    ? placeLabels(
-        doc,
-        p.nails,
-        s.objects.filter((o) => o.type === "art").map(worldEdges),
-        nailR,
-        arm,
-      )
-    : [];
+  // Each string's tag goes by the nail it starts on, so the stringing order can be found on the board.
+  const starts = ps.sequence ? p.islands.filter((i) => i.sequence.length > 1) : [];
+  const items: LabelItem[] = [
+    ...starts.map((isl) => {
+      const n = p.nails[isl.sequence[0]];
+      return { x: n.x, y: n.y, text: islandTag(isl), sizes: [8, 7], pad: TAG_PAD };
+    }),
+    ...(ps.labels ? p.nails.map((n) => ({ x: n.x, y: n.y, text: n.label, sizes: [6, 5] })) : []),
+  ];
+  // Labels keep off the registration marks.
+  const markLines = marks.flatMap(([x, y]) => [x - MARK - 1.5, y, x + MARK + 1.5, y, x, y - MARK - 1.5, x, y + MARK + 1.5]);
+  const markBoxes = marks.map(([x, y]) => ({ minX: x - MARK, maxX: x + MARK, minY: y - MARK, maxY: y + MARK }));
+  const placed = items.length ? placeLabels(doc, items, p.nails, [...outlines, markLines], nailR, arm, markBoxes) : [];
+  const tags = placed.slice(0, starts.length);
+  const labels = placed.slice(starts.length);
 
   for (let r = 0; r < t.rows; r++) {
     for (let c = 0; c < t.cols; c++) {
@@ -233,16 +330,22 @@ export function buildPDF(s: State): Blob {
           }
       }
 
+      const onPage = (n: { x: number; y: number }) =>
+        n.x - nailR >= rect.minX && n.x + nailR <= rect.maxX && n.y - nailR >= rect.minY && n.y + nailR <= rect.maxY;
       // Nail numbers, on white so strings don't run through them.
       labels.forEach(({ box, size }, k) => {
         const n = p.nails[k];
-        if (n.x - nailR < rect.minX || n.x + nailR > rect.maxX || n.y - nailR < rect.minY || n.y + nailR > rect.maxY) return;
+        if (!onPage(n)) return;
         // Text is drawn in the fill colour, so set each before use.
         doc.setFillColor(255, 255, 255);
         doc.rect(X(box.minX - 0.2), Y(box.maxY + 0.2), (box.maxX - box.minX + 0.4) * fix, (box.maxY - box.minY + 0.4) * fix, "F");
         doc.setFontSize(size * fix);
         doc.setTextColor(40);
         doc.text(n.label, X(box.minX), Y(box.minY));
+      });
+      tags.forEach(({ box, size }, k) => {
+        if (!onPage(items[k])) return;
+        drawTag(doc, items[k].text, size * fix, X(box.minX), Y(box.maxY), (box.maxX - box.minX) * fix, (box.maxY - box.minY) * fix, TAG_PAD * fix);
       });
 
       // Seams: this page is trimmed on its left/top seams and laid over its neighbours.
@@ -269,7 +372,7 @@ export function buildPDF(s: State): Blob {
       doc.setFillColor(0, 0, 0);
       for (const [x, y] of marks) {
         if (x < rect.minX - 5 || x > rect.maxX + 5 || y < rect.minY - 5 || y > rect.maxY + 5) continue;
-        const d = 3;
+        const d = MARK;
         seg(x - d - 1.5, y, x + d + 1.5, y);
         seg(x, y - d - 1.5, x, y + d + 1.5);
         seg(x - d, y, x, y + d);
@@ -367,6 +470,7 @@ function drawCover(
     "4. Lay it over its neighbour so the diamond registration marks line up, then tape.",
     "5. The dashed cross-hair lines are the canvas centre (0, 0).",
   ];
+  if (s.print.sequence) steps.push("6. A letter on a dark tag marks the nail each shape's string ties on; see the stringing order.");
   for (const line of steps) {
     doc.text(line, x, y);
     y += 5;
@@ -445,6 +549,7 @@ function drawSequence(doc: jsPDF, s: State, t: TilePlan, orient: "l" | "p") {
   let col = 0;
   let y = 0;
   let pageTop = 0;
+  const outlines = s.objects.filter((o) => o.type === "art").map(worldEdges);
 
   const newPage = (title: string) => {
     doc.addPage([t.pw, t.ph], orient);
@@ -461,15 +566,26 @@ function drawSequence(doc: jsPDF, s: State, t: TilePlan, orient: "l" | "p") {
     const lines = isl.sequence.length - 1;
     const name = `shape ${isl.label}${isl.part ? ` (string ${isl.part.index} of ${isl.part.of})` : ""}`;
     newPage(`Stringing order: ${name}`);
+    // The pages the shape's nails show on once assembled.
+    const pages = new Map<number, string>();
+    for (const i of isl.nails) {
+      const [r, c] = tileAt(t, p.nails[i].x, p.nails[i].y);
+      pages.set(r * t.cols + c, tileLabel(r, c));
+    }
+    const names = [...pages].sort((a, b) => a[0] - b[0]).map(([, l]) => l);
+    const first = p.nails[isl.sequence[0]];
+    const intro =
+      `${isl.nails.length} nails · ${lines} lines · about ${formatLongLength(isl.length * 1.1 + lines * Math.PI * s.settings.nailDiameter, s.units)} of string. ` +
+      `Tie on at ${first.label} (tagged ${islandTag(isl)} on page ${tileLabel(...tileAt(t, first.x, first.y))}), then follow the steps in order.` +
+      (names.length > 1 ? ` The shape is on pages ${names.slice(0, -1).join(", ")} and ${names.at(-1)}.` : "");
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
     doc.setTextColor(80);
-    doc.text(
-      `${isl.nails.length} nails · ${lines} lines · about ${formatLongLength(isl.length * 1.1 + lines * Math.PI * s.settings.nailDiameter, s.units)} of string. Tie on at ${p.nails[isl.sequence[0]].label}, then follow the steps in order.`,
-      margin,
-      margin + 9,
-    );
-    pageTop = margin + 15;
+    const text: string[] = doc.splitTextToSize(intro, t.pw - 2 * margin);
+    doc.text(text, margin, margin + 9);
+    const below = margin + 9 + (text.length - 1) * 3.7;
+    const shape = drawShape(doc, s, isl, outlines, margin, below + 4, t.pw - 2 * margin, (t.ph - 2 * margin) / 2);
+    pageTop = (shape ?? below) + 6;
     y = pageTop;
     doc.setFont("courier", "normal");
     doc.setFontSize(8);
@@ -493,4 +609,92 @@ function drawSequence(doc: jsPDF, s: State, t: TilePlan, orient: "l" | "p") {
       y += rowH;
     });
   }
+}
+
+/**
+ * One string's shape with its nail numbers and tag, at actual size if it fits
+ * (or down to half size), so it can be picked out on the template. Neighbouring
+ * outlines and nails are drawn faintly around it. Returns where it ends on the
+ * page, or null when the shape is too big to show.
+ */
+function drawShape(doc: jsPDF, s: State, isl: Island, outlines: ArrayLike<number>[], left: number, top: number, maxW: number, maxH: number): number | null {
+  const p = s.pattern!;
+  const nailR = s.settings.nailDiameter / 2;
+  const fix = 1 / (s.print.scale || 1);
+  const b = emptyBounds();
+  for (const i of isl.nails) extendBounds(b, p.nails[i].x, p.nails[i].y);
+  // Room around the outside for numbers and a little of what's nearby.
+  const room = nailR + 10;
+  const win: Bounds = { minX: b.minX - room, minY: b.minY - room, maxX: b.maxX + room, maxY: b.maxY + room };
+  const k = Math.min(1, maxW / ((win.maxX - win.minX) * fix), maxH / ((win.maxY - win.minY) * fix));
+  if (k < 0.5) return null;
+  const z = k * fix;
+  const w = (win.maxX - win.minX) * z;
+  const h = (win.maxY - win.minY) * z;
+  // Picture coordinates: millimetres on the page, Y up from its bottom-left corner.
+  const at = (x: number, y: number): Pt => [(x - win.minX) * z, (y - win.minY) * z];
+  const PX = (x: number) => left + x;
+  const PY = (y: number) => top + h - y;
+  const frame: Bounds = { minX: 0, minY: 0, maxX: w, maxY: h };
+
+  const lines: number[] = [];
+  for (const l of outlines)
+    for (let i = 0; i < l.length; i += 4) {
+      const [x0, y0] = at(l[i], l[i + 1]);
+      const [x1, y1] = at(l[i + 2], l[i + 3]);
+      const c = clip(x0, y0, x1, y1, frame);
+      if (c) lines.push(...c);
+    }
+  // The shape's nails, and neighbours that fit inside the frame.
+  const own = new Set(isl.nails);
+  const shown: number[] = [];
+  p.nails.forEach((n, i) => {
+    if (own.has(i) || (n.x - nailR >= win.minX && n.x + nailR <= win.maxX && n.y - nailR >= win.minY && n.y + nailR <= win.maxY)) shown.push(i);
+  });
+  const pos = new Map(shown.map((i) => [i, at(p.nails[i].x, p.nails[i].y)]));
+  const r = Math.max(nailR * z, 0.5);
+
+  doc.setLineDashPattern([], 0);
+  doc.setDrawColor(215);
+  doc.setLineWidth(0.2);
+  doc.rect(left, top, w, h, "S");
+  doc.setDrawColor(150);
+  doc.setLineWidth(0.25);
+  for (let i = 0; i < lines.length; i += 4) doc.line(PX(lines[i]), PY(lines[i + 1]), PX(lines[i + 2]), PY(lines[i + 3]));
+  doc.setDrawColor(205);
+  doc.setLineWidth(0.1);
+  for (let q = 1; q < isl.sequence.length; q++) {
+    const [x0, y0] = pos.get(isl.sequence[q - 1])!;
+    const [x1, y1] = pos.get(isl.sequence[q])!;
+    doc.line(PX(x0), PY(y0), PX(x1), PY(y1));
+  }
+  for (const i of shown) {
+    const [x, y] = pos.get(i)!;
+    const mine = own.has(i);
+    doc.setDrawColor(mine ? 0 : 185);
+    doc.setLineWidth(i === isl.sequence[0] ? 0.6 : 0.2);
+    doc.circle(PX(x), PY(y), r, "S");
+  }
+
+  const start = pos.get(isl.sequence[0])!;
+  const items: LabelItem[] = [
+    { x: start[0], y: start[1], text: islandTag(isl), sizes: [8, 7], pad: TAG_PAD },
+    ...isl.nails.map((i) => ({ x: pos.get(i)![0], y: pos.get(i)![1], text: p.nails[i].label, sizes: [6, 5] })),
+  ];
+  const placed = placeLabels(doc, items, shown.map((i) => ({ x: pos.get(i)![0], y: pos.get(i)![1] })), [lines], r, r);
+  placed.forEach(({ box, size }, q) => {
+    if (!q) return;
+    doc.setFillColor(255, 255, 255);
+    doc.rect(PX(box.minX - 0.2), PY(box.maxY + 0.2), box.maxX - box.minX + 0.4, box.maxY - box.minY + 0.4, "F");
+    doc.setFontSize(size);
+    doc.setTextColor(40);
+    doc.text(items[q].text, PX(box.minX), PY(box.minY));
+  });
+  const tag = placed[0];
+  drawTag(doc, items[0].text, tag.size, PX(tag.box.minX), PY(tag.box.maxY), tag.box.maxX - tag.box.minX, tag.box.maxY - tag.box.minY, TAG_PAD);
+
+  doc.setFontSize(7);
+  doc.setTextColor(120);
+  doc.text(k === 1 ? "Actual size" : `Shown at ${Math.round(k * 100)}% of actual size`, left, top + h + 3.5);
+  return top + h + 3.5;
 }

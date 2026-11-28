@@ -79,5 +79,12 @@ export function planTiles(content: Bounds, ps: PrintSettings): TilePlan {
 /** Page names are row-column numbers so they can't be confused with nail labels like "A12". */
 export const tileLabel = (r: number, c: number) => `${r + 1}-${c + 1}`;
 
+/** The page (row, column) a point shows on once the pages are trimmed and taped: the cut lines run through the middle of each overlap. */
+export function tileAt(t: TilePlan, x: number, y: number): [number, number] {
+  const overlap = t.aw - t.sx;
+  const clamp = (i: number, n: number) => Math.min(Math.max(i, 0), n - 1);
+  return [clamp(Math.floor((t.top - y - overlap / 2) / t.sy), t.rows), clamp(Math.floor((x - t.x0 - overlap / 2) / t.sx), t.cols)];
+}
+
 /** The scale check bar on the cover: 6 in or 150 mm. */
 export const coverBar = (units: Units) => (units === "in" ? 6 * MM_PER_IN : 150);
